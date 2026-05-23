@@ -1,0 +1,39 @@
+# Visual Studio state
+.vs/
+*.vcxproj.user
+
+# Build output
+bin/
+obj/
+Debug/
+Release/
+x64/
+**/obj/
+**/Debug/
+**/Release/
+**/x64/
+
+# Compiled binaries and symbols
+*.exe
+*.dll
+*.lib
+*.exp
+*.pdb
+*.ilk
+*.iobj
+*.ipdb
+*.obj
+
+# Build logs/cache
+*.tlog
+*.lastbuildstate
+*.recipe
+*.log
+
+# Local/editor noise
+*.user
+*.suo
+*.tmp
+*.cache
+Thumbs.db
+desktop.ini

@@ -1,0 +1,282 @@
+#include "uirendering.h"
+#include "../java/javahook.h"
+#include "../java/java.h"
+#include "menu/menu.h"
+#include "intro/intro.h"
+#include "../modulehandler/modulehandler.h"
+#include "../utilities/logger.h"
+#include "../utilities/math/math.h"
+#include "../sdk/strayCache.h"
+#include "../sdk/sdk.h"
+#include "../sdk/net/minecraft/client/Minecraft.h"
+#include "imgui.h"
+#include "backends/imgui_impl_opengl3.h"
+#include "backends/imgui_impl_win32.h"
+#include "MinHook.h"
+#include <Windows.h>
+#include <gl/GL.h>
+#include <cmath>
+
+#pragma comment(lib, "opengl32.lib")
+
+typedef BOOL(APIENTRY* wglSwapBuffers_t)(HDC);
+wglSwapBuffers_t o_wglSwapBuffers = nullptr;
+typedef void(APIENTRY* glOrtho_t)(GLdouble, GLdouble, GLdouble, GLdouble, GLdouble, GLdouble);
+glOrtho_t o_glOrtho = nullptr;
+
+static bool g_imguiInitialized = false;
+static HWND g_minecraftWindow = nullptr;
+static int g_frameCount = 0;
+static HDC g_lastHDC = nullptr;
+
+void APIENTRY Hooked_glOrtho(GLdouble left, GLdouble right, GLdouble bottom, GLdouble top, GLdouble zNear, GLdouble zFar) {
+    // Minecraft switches from world rendering into overlay/GUI with z 1000..3000.
+    // Capturing just before that gives ESP the real 3D matrices for this frame.
+    if (fabs(zNear - 1000.0) < 0.01 && fabs(zFar - 3000.0) < 0.01) {
+        Math::CaptureWorldMatrices();
+    }
+    o_glOrtho(left, right, bottom, top, zNear, zFar);
+}
+
+// Reinitialize ImGui when the OpenGL context changes (fullscreen toggle)
+static void ReinitImGui(HWND newHwnd) {
+    Logger::Warn("Reinitializing ImGui due to context change...");
+    
+    if (g_imguiInitialized) {
+        ImGui_ImplOpenGL3_Shutdown();
+        ImGui_ImplWin32_Shutdown();
+        // Don't destroy context — we'll recreate on same context
+    }
+    
+    g_minecraftWindow = newHwnd;
+    
+    if (!g_imguiInitialized) {
+        IMGUI_CHECKVERSION();
+        ImGui::CreateContext();
+        ImGuiIO& io = ImGui::GetIO();
+        io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    }
+    
+    // Re-apply theme
+    ImGuiStyle& style = ImGui::GetStyle();
+    ImVec4* colors = style.Colors;
+    colors[ImGuiCol_WindowBg]       = ImVec4(0.08f, 0.08f, 0.10f, 0.95f);
+    colors[ImGuiCol_ChildBg]        = ImVec4(0.10f, 0.10f, 0.12f, 1.00f);
+    colors[ImGuiCol_Border]         = ImVec4(0.20f, 0.20f, 0.25f, 0.50f);
+    colors[ImGuiCol_Text]           = ImVec4(0.95f, 0.95f, 0.97f, 1.00f);
+    colors[ImGuiCol_Header]         = ImVec4(0.15f, 0.60f, 0.85f, 0.35f);
+    colors[ImGuiCol_HeaderHovered]  = ImVec4(0.15f, 0.60f, 0.85f, 0.55f);
+    colors[ImGuiCol_HeaderActive]   = ImVec4(0.15f, 0.60f, 0.85f, 0.75f);
+    colors[ImGuiCol_Button]         = ImVec4(0.15f, 0.60f, 0.85f, 0.60f);
+    colors[ImGuiCol_ButtonHovered]  = ImVec4(0.15f, 0.60f, 0.85f, 0.85f);
+    colors[ImGuiCol_ButtonActive]   = ImVec4(0.10f, 0.50f, 0.75f, 1.00f);
+    colors[ImGuiCol_FrameBg]        = ImVec4(0.12f, 0.12f, 0.15f, 1.00f);
+    colors[ImGuiCol_FrameBgHovered] = ImVec4(0.15f, 0.18f, 0.18f, 1.00f);
+    colors[ImGuiCol_FrameBgActive]  = ImVec4(0.15f, 0.25f, 0.20f, 1.00f);
+    colors[ImGuiCol_CheckMark]      = ImVec4(0.61f, 0.91f, 0.72f, 1.00f);
+    colors[ImGuiCol_SliderGrab]     = ImVec4(0.61f, 0.91f, 0.72f, 1.00f);
+    colors[ImGuiCol_SliderGrabActive] = ImVec4(0.77f, 1.00f, 0.86f, 1.00f);
+    colors[ImGuiCol_TitleBg]        = ImVec4(0.06f, 0.06f, 0.08f, 1.00f);
+    colors[ImGuiCol_TitleBgActive]  = ImVec4(0.10f, 0.10f, 0.14f, 1.00f);
+    colors[ImGuiCol_Tab]            = ImVec4(0.12f, 0.12f, 0.15f, 1.00f);
+    colors[ImGuiCol_TabHovered]     = ImVec4(0.15f, 0.60f, 0.85f, 0.60f);
+    colors[ImGuiCol_TabActive]      = ImVec4(0.15f, 0.60f, 0.85f, 0.80f);
+    
+    style.WindowRounding = 6.0f;
+    style.ChildRounding = 4.0f;
+    style.FrameRounding = 6.0f;
+    style.TabRounding = 4.0f;
+    style.GrabRounding = 6.0f;
+    style.ScrollbarRounding = 8.0f;
+    style.ScrollbarSize = 7.0f;
+    style.GrabMinSize = 10.0f;
+    style.WindowPadding = ImVec2(10, 10);
+    style.FramePadding = ImVec2(8, 5);
+    style.ItemSpacing = ImVec2(8, 6);
+    
+    ImGui_ImplWin32_Init(g_minecraftWindow);
+    ImGui_ImplOpenGL3_Init("#version 130");
+    
+    // Reload fonts and textures
+    GetMeshMenu().LoadFonts();
+    GetMeshMenu().m_texturesInitialized = false; // Force texture re-upload
+    
+    // Re-hook WndProc for new window
+    JavaHook::Shutdown();
+    JavaHook::Init(g_minecraftWindow);
+    
+    g_imguiInitialized = true;
+    Logger::Success("ImGui reinitialized successfully");
+}
+
+BOOL APIENTRY Hooked_wglSwapBuffers(HDC hdc) {
+    HWND currentHwnd = WindowFromDC(hdc);
+    
+    // Detect if the window or DC has changed (fullscreen toggle creates a new window/DC)
+    if (currentHwnd && currentHwnd != g_minecraftWindow) {
+        if (g_minecraftWindow) {
+            Logger::Info("Window handle changed — likely fullscreen toggle");
+        } else {
+            Logger::Info("Got Minecraft window via wglSwapBuffers HDC");
+        }
+        ReinitImGui(currentHwnd);
+    }
+    
+    // Also detect HDC changes (context recreation without window change)
+    if (g_imguiInitialized && hdc != g_lastHDC && g_lastHDC != nullptr) {
+        // The OpenGL context may have been recreated
+        // Check if our ImGui backend is still valid by testing a simple GL call
+        GLint viewport[4];
+        glGetIntegerv(GL_VIEWPORT, viewport);
+        if (viewport[2] == 0 && viewport[3] == 0) {
+            Logger::Warn("OpenGL context appears invalid — reinitializing");
+            ReinitImGui(currentHwnd ? currentHwnd : g_minecraftWindow);
+        }
+    }
+    g_lastHDC = hdc;
+    
+    if (g_imguiInitialized) {
+        g_frameCount++;
+
+        // Draw world-attached ESP before ImGui. Some Forge/Feather builds do not
+        // hit the vanilla glOrtho(1000, 3000) boundary, so SwapBuffers is the
+        // reliable frame point and modules load the game's ActiveRenderInfo matrices.
+        ModuleManager::RenderWorld();
+        
+        // Retry getting Minecraft instance using SDK discovery
+        if (!StrayCache::mcInstance && g_frameCount % 60 == 0) {
+            JNIEnv* env = Java::GetEnv();
+            if (env && StrayCache::minecraftClass) {
+                jobject mc = SDK::TryGetInstance(env);
+                if (mc) {
+                    StrayCache::mcInstance = env->NewGlobalRef(mc);
+                    env->DeleteLocalRef(mc);
+                }
+            }
+        }
+        
+        // Control mouse cursor visibility based on menu state
+        ImGuiIO& io = ImGui::GetIO();
+        bool menuVisible = GetMeshMenu().IsVisible();
+        bool minecraftGuiOpen = Minecraft::HasCurrentScreen();
+        io.MouseDrawCursor = menuVisible;
+        
+        // Hide/show Windows cursor
+        static bool lastCursorState = false;
+        bool shouldShowCursor = menuVisible || minecraftGuiOpen;
+        if (shouldShowCursor != lastCursorState) {
+            CURSORINFO ci = { sizeof(CURSORINFO) };
+            if (GetCursorInfo(&ci)) {
+                if (shouldShowCursor && !(ci.flags & CURSOR_SHOWING)) {
+                    ShowCursor(TRUE);
+                } else if (!shouldShowCursor && (ci.flags & CURSOR_SHOWING)) {
+                    while (ShowCursor(FALSE) >= 0);
+                }
+            }
+            lastCursorState = shouldShowCursor;
+        }
+        
+        ImGui_ImplOpenGL3_NewFrame();
+        ImGui_ImplWin32_NewFrame();
+        ImGui::NewFrame();
+        
+        UIRendering::Render();
+
+        ModuleManager::Update();
+        
+        ImGui::Render();
+        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+    }
+    
+    return o_wglSwapBuffers(hdc);
+}
+
+void UIRendering::Init() {
+    Logger::Info("UIRendering::Init called");
+    
+    MH_STATUS mhStatus = MH_Initialize();
+    Logger::Info(("MinHook init status: " + std::to_string((int)mhStatus)).c_str());
+    
+    // Wait for opengl32.dll to be loaded
+    HMODULE hOpenGL = nullptr;
+    for (int i = 0; i < 60; i++) {
+        hOpenGL = GetModuleHandleA("opengl32.dll");
+        if (hOpenGL) break;
+        Sleep(500);
+    }
+    
+    if (!hOpenGL) {
+        Logger::Error("opengl32.dll not found after 30 seconds!");
+        return;
+    }
+    Logger::Info("Found opengl32.dll");
+    
+    LPVOID pWglSwapBuffers = (LPVOID)GetProcAddress(hOpenGL, "wglSwapBuffers");
+    LPVOID pGlOrtho = (LPVOID)GetProcAddress(hOpenGL, "glOrtho");
+    if (!pWglSwapBuffers) {
+        Logger::Error("wglSwapBuffers not found in opengl32.dll!");
+        return;
+    }
+    Logger::Info("Found wglSwapBuffers address");
+    
+    MH_STATUS createStatus = MH_CreateHook(pWglSwapBuffers, (LPVOID)Hooked_wglSwapBuffers, (LPVOID*)&o_wglSwapBuffers);
+    if (createStatus != MH_OK) {
+        Logger::Error(("MH_CreateHook failed: " + std::to_string((int)createStatus)).c_str());
+        return;
+    }
+    Logger::Info("Hook created successfully");
+
+    if (pGlOrtho) {
+        MH_STATUS orthoStatus = MH_CreateHook(pGlOrtho, (LPVOID)Hooked_glOrtho, (LPVOID*)&o_glOrtho);
+        if (orthoStatus == MH_OK)
+            Logger::Info("glOrtho hook created for world matrix capture");
+        else
+            Logger::Warn(("glOrtho hook failed: " + std::to_string((int)orthoStatus)).c_str());
+    }
+    
+    MH_STATUS enableStatus = MH_EnableHook(MH_ALL_HOOKS);
+    if (enableStatus != MH_OK) {
+        Logger::Error(("MH_EnableHook failed: " + std::to_string((int)enableStatus)).c_str());
+        return;
+    }
+    Logger::Success("wglSwapBuffers hook enabled — waiting for first frame...");
+}
+
+void UIRendering::Shutdown() {
+    Logger::Info("UIRendering::Shutdown called");
+    
+    if (g_imguiInitialized) {
+        ImGui_ImplOpenGL3_Shutdown();
+        ImGui_ImplWin32_Shutdown();
+        ImGui::DestroyContext();
+    }
+    
+    JavaHook::Shutdown();
+    MH_DisableHook(MH_ALL_HOOKS);
+    MH_Uninitialize();
+}
+
+#include "menu/menu.h"
+
+void UIRendering::Render() {
+    // Play intro animation on first inject
+    Intro& intro = GetIntroAnim();
+    if (!intro.IsDone()) {
+        RECT rect;
+        HWND hwnd = WindowFromDC(wglGetCurrentDC());
+        if (hwnd && GetClientRect(hwnd, &rect)) {
+            intro.Render(rect.right - rect.left, rect.bottom - rect.top);
+        }
+        return; // Don't render menu/modules during intro
+    }
+    
+    GetMeshMenu().Render();
+    
+    // Call OnRender for all enabled modules (ArrayList, etc.)
+    auto& modules = ModuleManager::GetModules();
+    for (auto& mod : modules) {
+        if (mod->IsEnabled()) {
+            mod->OnRender();
+        }
+    }
+}
