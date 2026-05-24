@@ -5,6 +5,8 @@
 
 struct RenderFrameContext;
 struct RenderSnapshotOptions;
+struct PlayerRenderCacheOptions;
+class WorldRenderBatch;
 
 class ModuleBase {
 public:
@@ -20,7 +22,9 @@ public:
     virtual void OnWorldRender() {}
     virtual void OnRender(const RenderFrameContext&) { OnRender(); }
     virtual void OnWorldRender(const RenderFrameContext&) { OnWorldRender(); }
+    virtual void OnWorldRender(const RenderFrameContext& context, WorldRenderBatch&) { OnWorldRender(context); }
     virtual void ContributeSnapshotOptions(RenderSnapshotOptions&) const {}
+    virtual void ContributePlayerRenderCacheOptions(PlayerRenderCacheOptions&) const {}
     
     // Override this to draw module-specific settings in the right panel
     virtual void DrawSettings() {}

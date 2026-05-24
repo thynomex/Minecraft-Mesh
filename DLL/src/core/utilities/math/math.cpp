@@ -62,6 +62,13 @@ static jclass g_floatBufferClass = nullptr;
 static jfieldID g_activeModelViewField = nullptr;
 static jfieldID g_activeProjectionField = nullptr;
 static jmethodID g_floatBufferGet = nullptr;
+static jclass g_methodClass = nullptr;
+static jmethodID g_methodInvoke = nullptr;
+static jfieldID g_renderManagerXField = nullptr;
+static jfieldID g_renderManagerYField = nullptr;
+static jfieldID g_renderManagerZField = nullptr;
+static jfieldID g_renderManagerYawField = nullptr;
+static jfieldID g_renderManagerPitchField = nullptr;
 
 static bool GetCachedViewport(GLint viewport[4]) {
     static GLint cached[4] = {};
@@ -232,10 +239,19 @@ static jobject GetRenderManager(JNIEnv* env) {
 
     if (!renderManagerMethod) return nullptr;
 
-    jclass methodClass = env->FindClass("java/lang/reflect/Method");
-    jmethodID invoke = env->GetMethodID(methodClass, "invoke", "(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;");
-    jobject renderManager = env->CallObjectMethod(renderManagerMethod, invoke, mc, nullptr);
-    env->DeleteLocalRef(methodClass);
+    if (!g_methodClass) {
+        jclass local = env->FindClass("java/lang/reflect/Method");
+        if (local && !env->ExceptionCheck()) {
+            g_methodClass = (jclass)env->NewGlobalRef(local);
+            env->DeleteLocalRef(local);
+        }
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    }
+    if (!g_methodInvoke && g_methodClass) {
+        g_methodInvoke = env->GetMethodID(g_methodClass, "invoke", "(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;");
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    }
+    jobject renderManager = g_methodInvoke ? env->CallObjectMethod(renderManagerMethod, g_methodInvoke, mc, nullptr) : nullptr;
     if (env->ExceptionCheck()) {
         env->ExceptionClear();
         return nullptr;
@@ -262,18 +278,18 @@ static CameraState GetCameraState(JNIEnv* env) {
         const char* yawNames[] = { "field_78735_i", "playerViewY" };
         const char* pitchNames[] = { "field_78732_j", "playerViewX" };
 
-        jfieldID xField = FindField(env, rmClass, xNames, 6, "D");
-        jfieldID yField = FindField(env, rmClass, yNames, 6, "D");
-        jfieldID zField = FindField(env, rmClass, zNames, 6, "D");
-        jfieldID yawField = FindField(env, rmClass, yawNames, 2, "F");
-        jfieldID pitchField = FindField(env, rmClass, pitchNames, 2, "F");
+        if (!g_renderManagerXField) g_renderManagerXField = FindField(env, rmClass, xNames, 6, "D");
+        if (!g_renderManagerYField) g_renderManagerYField = FindField(env, rmClass, yNames, 6, "D");
+        if (!g_renderManagerZField) g_renderManagerZField = FindField(env, rmClass, zNames, 6, "D");
+        if (!g_renderManagerYawField) g_renderManagerYawField = FindField(env, rmClass, yawNames, 2, "F");
+        if (!g_renderManagerPitchField) g_renderManagerPitchField = FindField(env, rmClass, pitchNames, 2, "F");
 
-        if (xField && yField && zField) {
-            camera.x = env->GetDoubleField(renderManager, xField);
-            camera.y = env->GetDoubleField(renderManager, yField);
-            camera.z = env->GetDoubleField(renderManager, zField);
-            camera.yaw = yawField ? env->GetFloatField(renderManager, yawField) : 0.0f;
-            camera.pitch = pitchField ? env->GetFloatField(renderManager, pitchField) : 0.0f;
+        if (g_renderManagerXField && g_renderManagerYField && g_renderManagerZField) {
+            camera.x = env->GetDoubleField(renderManager, g_renderManagerXField);
+            camera.y = env->GetDoubleField(renderManager, g_renderManagerYField);
+            camera.z = env->GetDoubleField(renderManager, g_renderManagerZField);
+            camera.yaw = g_renderManagerYawField ? env->GetFloatField(renderManager, g_renderManagerYawField) : 0.0f;
+            camera.pitch = g_renderManagerPitchField ? env->GetFloatField(renderManager, g_renderManagerPitchField) : 0.0f;
             camera.fov = GetFov(env);
             camera.valid = true;
 

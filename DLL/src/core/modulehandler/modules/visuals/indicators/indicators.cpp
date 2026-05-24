@@ -1,6 +1,9 @@
 #include "indicators.h"
 #include "../../../../managers/render_entity_snapshot_manager.h"
 #include "../../../../rendering/render_context.h"
+#include "../../../../rendering/projection_helper.h"
+#include "../../../../rendering/render_text_cache.h"
+#include "../../../../utilities/color_controls.h"
 #include "../../../../utilities/math/math.h"
 #include "imgui.h"
 #include <algorithm>
@@ -48,18 +51,19 @@ void Indicators::OnRender(const RenderFrameContext& context) {
                 continue;
         }
 
-        float sx = 0.0f, sy = 0.0f;
-        bool onscreen = Math::WorldToScreen(entity.x, entity.y, entity.z, sx, sy) &&
-            sx >= 0.0f && sy >= 0.0f && sx <= io.DisplaySize.x && sy <= io.DisplaySize.y;
+        ImVec2 projected;
+        bool onscreen = ProjectionHelper::ProjectPoint(context,
+            entity.x - context.originX, entity.y - context.originY, entity.z - context.originZ, projected) &&
+            projected.x >= 0.0f && projected.y >= 0.0f && projected.x <= io.DisplaySize.x && projected.y <= io.DisplaySize.y;
         if (onscreen) {
-            draw->AddCircleFilled(ImVec2(sx, sy), 12.0f, IM_COL32(m_color[0], m_color[1], m_color[2], 36), 24);
-            draw->AddCircle(ImVec2(sx, sy), 11.0f, color, 24, 2.0f);
-            draw->AddCircleFilled(ImVec2(sx, sy), 3.0f, color, 16);
+            draw->AddCircleFilled(projected, 12.0f, IM_COL32(m_color[0], m_color[1], m_color[2], 36), 24);
+            draw->AddCircle(projected, 11.0f, color, 24, 2.0f);
+            draw->AddCircleFilled(projected, 3.0f, color, 16);
             if (m_labels) {
                 char text[40];
                 snprintf(text, sizeof(text), "%s %.0fm", entity.projectileLabel, dist);
-                ImVec2 ts = ImGui::CalcTextSize(text);
-                ImVec2 p(sx - ts.x * 0.5f, sy - 28.0f);
+                ImVec2 ts = RenderTextCache::Size(text);
+                ImVec2 p(projected.x - ts.x * 0.5f, projected.y - 28.0f);
                 draw->AddText(ImVec2(p.x + 1, p.y + 1), IM_COL32(0, 0, 0, 190), text);
                 draw->AddText(p, IM_COL32(255, 235, 235, 240), text);
             }
@@ -93,10 +97,7 @@ void Indicators::DrawSettings() {
     ImGui::Checkbox("Ender Pearls", &m_pearls);
     ImGui::Checkbox("Arrows", &m_arrows);
     ImGui::Checkbox("Labels", &m_labels);
-    ImGui::SliderInt("R", &m_color[0], 0, 255);
-    ImGui::SliderInt("G", &m_color[1], 0, 255);
-    ImGui::SliderInt("B", &m_color[2], 0, 255);
-    ImGui::SliderInt("A", &m_color[3], 0, 255);
+    ColorControls::ColorControl4("Color", m_color);
 }
 
 nlohmann::json Indicators::SaveSettings() const {

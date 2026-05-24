@@ -5,6 +5,7 @@
 #include "../utilities/item_utils.h"
 #include <Windows.h>
 #include <algorithm>
+#include <unordered_map>
 
 namespace {
 std::vector<StorageSnapshot> g_storages;
@@ -24,6 +25,7 @@ jclass g_tileChestClass = nullptr;
 jclass g_tileEnderChestClass = nullptr;
 constexpr DWORD kRefreshMs = 1000;
 constexpr jint kScanBudgetPerFrame = 64;
+constexpr int kFallbackBudgetPerFrame = 8;
 
 void ClearJni(JNIEnv* env) {
     if (env && env->ExceptionCheck())
@@ -148,27 +150,46 @@ int PosCoord(JNIEnv* env, jobject pos, jmethodID& cache, const char* const* name
 }
 
 void MergeDoubleChests() {
+    auto key = [](int x, int y, int z) -> long long {
+        return ((long long)(x & 0x1FFFFF) << 42) ^ ((long long)(y & 0xFFFFF) << 22) ^ (long long)(z & 0x3FFFFF);
+    };
+
+    std::unordered_map<long long, size_t> positions;
+    positions.reserve(g_pendingStorages.size() * 2 + 1);
+    for (size_t i = 0; i < g_pendingStorages.size(); ++i)
+        positions[key(g_pendingStorages[i].x, g_pendingStorages[i].y, g_pendingStorages[i].z)] = i;
+
+    std::vector<StorageSnapshot> merged;
+    merged.reserve(g_pendingStorages.size());
+    std::vector<char> consumed(g_pendingStorages.size(), 0);
+
     for (size_t i = 0; i < g_pendingStorages.size(); ++i) {
-        if (g_pendingStorages[i].type != StorageType::Chest)
+        if (consumed[i])
             continue;
-        for (size_t j = i + 1; j < g_pendingStorages.size(); ++j) {
-            if (g_pendingStorages[j].type != StorageType::Chest || g_pendingStorages[j].y != g_pendingStorages[i].y)
-                continue;
-            bool xPair = g_pendingStorages[j].z == g_pendingStorages[i].z && std::abs(g_pendingStorages[j].x - g_pendingStorages[i].x) == 1;
-            bool zPair = g_pendingStorages[j].x == g_pendingStorages[i].x && std::abs(g_pendingStorages[j].z - g_pendingStorages[i].z) == 1;
-            if (!xPair && !zPair)
-                continue;
-            int minX = (std::min)(g_pendingStorages[i].x, g_pendingStorages[j].x);
-            int minZ = (std::min)(g_pendingStorages[i].z, g_pendingStorages[j].z);
-            g_pendingStorages[i].x = minX;
-            g_pendingStorages[i].z = minZ;
-            g_pendingStorages[i].w = xPair ? 2 : 1;
-            g_pendingStorages[i].d = zPair ? 2 : 1;
-            g_pendingStorages.erase(g_pendingStorages.begin() + j);
-            --j;
-            break;
+        StorageSnapshot cur = g_pendingStorages[i];
+        if (cur.type == StorageType::Chest) {
+            const int offsets[4][2] = { {1, 0}, {-1, 0}, {0, 1}, {0, -1} };
+            for (const auto& off : offsets) {
+                auto it = positions.find(key(cur.x + off[0], cur.y, cur.z + off[1]));
+                if (it == positions.end() || consumed[it->second])
+                    continue;
+                const StorageSnapshot& other = g_pendingStorages[it->second];
+                if (other.type != StorageType::Chest)
+                    continue;
+                consumed[it->second] = 1;
+                int minX = (std::min)(cur.x, other.x);
+                int minZ = (std::min)(cur.z, other.z);
+                cur.x = minX;
+                cur.z = minZ;
+                cur.w = off[0] != 0 ? 2 : 1;
+                cur.d = off[1] != 0 ? 2 : 1;
+                break;
+            }
         }
+        consumed[i] = 1;
+        merged.push_back(cur);
     }
+    g_pendingStorages.swap(merged);
 }
 }
 
@@ -176,7 +197,8 @@ void StorageSnapshotManager::Update(const RenderFrameContext& context) {
     DWORD now = GetTickCount();
     if (!g_scanInProgress && now - g_lastScan < kRefreshMs)
         return;
-    double startMs = RenderPerformance::NowMs();
+    bool perfDebug = RenderPerformance::Enabled();
+    double startMs = perfDebug ? RenderPerformance::NowMs() : 0.0;
 
     JNIEnv* env = context.env;
     if (!env || !context.world)
@@ -218,6 +240,7 @@ void StorageSnapshotManager::Update(const RenderFrameContext& context) {
 
     jint startIndex = g_scanIndex;
     jint end = (std::min)(count, g_scanIndex + kScanBudgetPerFrame);
+    int fallbackUsed = 0;
     env->PushLocalFrame(64);
     for (jint i = g_scanIndex; i < end; ++i) {
         jobject tile = env->CallObjectMethod(tiles, g_listGet, i);
@@ -230,7 +253,9 @@ void StorageSnapshotManager::Update(const RenderFrameContext& context) {
         }
         bool chest = g_tileChestClass && env->IsInstanceOf(tile, g_tileChestClass);
         bool ender = g_tileEnderChestClass && env->IsInstanceOf(tile, g_tileEnderChestClass);
-        if (!chest && !ender) {
+        if (!chest && !ender && fallbackUsed < kFallbackBudgetPerFrame &&
+            (!g_tileChestClass || !g_tileEnderChestClass)) {
+            ++fallbackUsed;
             std::string block = BlockNameAt(env, context.world, pos);
             ender = HasAny(block, { "ender_chest", "enderchest" });
             chest = HasAny(block, { "chest", "trapped_chest" });
@@ -261,7 +286,8 @@ void StorageSnapshotManager::Update(const RenderFrameContext& context) {
         g_scanInProgress = false;
         g_lastScan = now;
     }
-    RenderPerformance::AddStorageScan(RenderPerformance::NowMs() - startMs, (int)(end - startIndex), (int)g_storages.size());
+    if (perfDebug)
+        RenderPerformance::AddStorageScan(RenderPerformance::NowMs() - startMs, (int)(end - startIndex), (int)g_storages.size());
 }
 
 const std::vector<StorageSnapshot>& StorageSnapshotManager::Storages() {

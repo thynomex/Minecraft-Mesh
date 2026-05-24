@@ -1,7 +1,9 @@
 #include "esp.h"
 #include "../../../../managers/antibot_manager.h"
+#include "../../../../managers/player_render_cache_manager.h"
 #include "../../../../managers/render_entity_snapshot_manager.h"
 #include "../../../../rendering/render_context.h"
+#include "../../../../rendering/projection_helper.h"
 #include "../../../../rendering/world_render_batch.h"
 #include "../../../../sdk/strayCache.h"
 #include "../../../../java/java.h"
@@ -10,6 +12,7 @@
 #include "../../../../sdk/net/minecraft/entity/EntityLivingBase.h"
 #include "../../../../sdk/net/minecraft/client/Minecraft.h"
 #include "../../../../sdk/net/minecraft/world/World.h"
+#include "../../../../utilities/color_controls.h"
 #include "../../../../utilities/logger.h"
 #include "imgui.h"
 #include <Windows.h>
@@ -54,27 +57,7 @@ static bool ToggleRow(const char* label, bool* value) {
     return clicked;
 }
 
-static void ColorSliderRow(const char* label, int* value, ImU32 color) {
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    ImVec2 p = ImGui::GetCursorScreenPos();
-    float width = ImGui::GetContentRegionAvail().x;
-    dl->AddText(ImVec2(p.x, p.y + 2.0f), UICol(170, 178, 176), label);
-    dl->AddCircleFilled(ImVec2(p.x + width - 12.0f, p.y + 8.0f), 5.0f, color, 20);
-    ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + 20.0f));
-    ImGui::PushStyleColor(ImGuiCol_SliderGrab, color);
-    ImGui::PushStyleColor(ImGuiCol_SliderGrabActive, color);
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f);
-    ImGui::SliderInt((std::string("##") + label).c_str(), value, 0, 255);
-    ImGui::PopStyleVar();
-    ImGui::PopStyleColor(2);
-    ImGui::Spacing();
-}
-
-struct ProjectedBounds {
-    ImVec2 min;
-    ImVec2 max;
-    ImVec2 corners[8];
-};
+using ProjectedBounds = RenderProjectedBounds;
 
 struct CachedEspOverlay {
     ProjectedBounds bounds;
@@ -249,45 +232,8 @@ static void DrawWorldSkeletonLines(WorldRenderBatch& batch, double x, double y, 
     for (const auto& segment : joints) {
         batch.AddLine({ segment[0].x, segment[0].y, segment[0].z },
             { segment[1].x, segment[1].y, segment[1].z },
-            WorldColor{ r, g, b, 230 }, thickness);
+            WorldColor{ r, g, b, 255 }, thickness);
     }
-}
-
-static bool ProjectEntityBounds(double x, double y, double z, float width, float height, ProjectedBounds& out) {
-    float half = MaxFloat(width * 0.58f, 0.34f);
-    double minX = x - half;
-    double maxX = x + half;
-    double minY = y + 0.02;
-    double maxY = y + height + 0.18;
-    double minZ = z - half;
-    double maxZ = z + half;
-
-    double points[8][3] = {
-        { minX, minY, minZ }, { maxX, minY, minZ }, { maxX, minY, maxZ }, { minX, minY, maxZ },
-        { minX, maxY, minZ }, { maxX, maxY, minZ }, { maxX, maxY, maxZ }, { minX, maxY, maxZ }
-    };
-
-    float minSX = FLT_MAX, minSY = FLT_MAX;
-    float maxSX = -FLT_MAX, maxSY = -FLT_MAX;
-    for (int i = 0; i < 8; ++i) {
-        float sx, sy;
-        if (!Math::WorldToScreen(points[i][0], points[i][1], points[i][2], sx, sy))
-            return false;
-        out.corners[i] = ImVec2(sx, sy);
-        minSX = sx < minSX ? sx : minSX;
-        minSY = sy < minSY ? sy : minSY;
-        maxSX = sx > maxSX ? sx : maxSX;
-        maxSY = sy > maxSY ? sy : maxSY;
-    }
-
-    if (!std::isfinite(minSX) || !std::isfinite(minSY) || !std::isfinite(maxSX) || !std::isfinite(maxSY))
-        return false;
-    if ((maxSY - minSY) < 8.0f || (maxSY - minSY) > 1000.0f)
-        return false;
-
-    out.min = ImVec2(minSX, minSY);
-    out.max = ImVec2(maxSX, maxSY);
-    return true;
 }
 
 static bool ProjectRenderPoint(const RenderProjection& projection, double x, double y, double z, ImVec2& out) {
@@ -362,110 +308,73 @@ static bool ProjectEntityRenderBounds(const RenderProjection& projection,
     return true;
 }
 
-static bool ProjectPoint(double x, double y, double z, ImVec2& out) {
-    float sx, sy;
-    if (!Math::WorldToScreen(x, y, z, sx, sy))
-        return false;
-    out = ImVec2(sx, sy);
-    return true;
-}
-
-void ESP::OnWorldRender(const RenderFrameContext& context) {
+void ESP::OnWorldRender(const RenderFrameContext& context, WorldRenderBatch& batch) {
     g_espOverlayCache.clear();
     g_espOverlayCacheTick = 0;
 
     if (!context.valid || (!m_show3DBoxes && !m_showSkeleton && !m_showBoxes && !m_showHealth))
         return;
 
-    RenderEntitySnapshotManager::Build(context);
-    const auto& players = RenderEntitySnapshotManager::Players();
+    PlayerRenderCacheOptions cacheOptions{};
+    cacheOptions.needProjectedBox = m_showBoxes || m_showHealth;
+    cacheOptions.needHealth = m_showHealth;
+    PlayerRenderCacheManager::Build(context, cacheOptions);
+    const auto& players = PlayerRenderCacheManager::Entries();
     if (players.empty())
         return;
-
-    RenderProjection renderProjection{};
-    std::copy(context.model, context.model + 16, renderProjection.model);
-    std::copy(context.projection, context.projection + 16, renderProjection.projection);
-    std::copy(context.viewport, context.viewport + 4, renderProjection.viewport);
-    renderProjection.originX = context.originX;
-    renderProjection.originY = context.originY;
-    renderProjection.originZ = context.originZ;
-    renderProjection.valid = true;
     g_espOverlayCache.reserve(players.size());
 
-    WorldRenderBatch batch;
-    batch.Begin(context.model, context.projection);
     GLubyte r = (GLubyte)ClampFloat((float)m_colorR, 0.0f, 255.0f);
     GLubyte g = (GLubyte)ClampFloat((float)m_colorG, 0.0f, 255.0f);
     GLubyte b = (GLubyte)ClampFloat((float)m_colorB, 0.0f, 255.0f);
 
-    for (const EntitySnapshot& entity : players) {
+    for (const PlayerRenderEntry& entity : players) {
         if (entity.bot || entity.dead)
             continue;
 
-        double dx = entity.x - context.localX;
-        double dy = entity.y - context.localY;
-        double dz = entity.z - context.localZ;
         double maxDistSq = (double)m_maxDistance * (double)m_maxDistance;
-        if (m_maxDistance > 0.0f && dx * dx + dy * dy + dz * dz > maxDistSq)
+        if (m_maxDistance > 0.0f && entity.distanceSq > maxDistSq)
             continue;
 
-        double renderX = Interpolate(entity.lastX, entity.x, context.partialTicks) - context.originX;
-        double renderY = Interpolate(entity.lastY, entity.y, context.partialTicks) - context.originY;
-        double renderZ = Interpolate(entity.lastZ, entity.z, context.partialTicks) - context.originZ;
-        float width = entity.width <= 0.01f ? 0.6f : entity.width;
-        float height = entity.height <= 0.01f ? 1.8f : entity.height;
-
-        if (m_showBoxes || m_showHealth) {
-            ProjectedBounds bounds;
-            if (ProjectEntityRenderBounds(renderProjection, renderX, renderY, renderZ, width, height, bounds)) {
-                CachedEspOverlay overlay{};
-                overlay.bounds = bounds;
-                overlay.health = entity.health;
-                overlay.maxHealth = entity.maxHealth;
-                g_espOverlayCache.push_back(overlay);
-            }
+        if ((m_showBoxes || m_showHealth) && entity.hasProjectedBox) {
+            CachedEspOverlay overlay{};
+            overlay.bounds = entity.box;
+            overlay.health = entity.health;
+            overlay.maxHealth = entity.maxHealth;
+            g_espOverlayCache.push_back(overlay);
         }
 
         if (m_show3DBoxes) {
-            double half = MaxFloat(width * 0.52f, 0.34f);
-            batch.AddBox(renderX - half, renderY + 0.02, renderZ - half,
-                half * 2.0, height + 0.06, half * 2.0,
+            double half = MaxFloat(entity.width * 0.52f, 0.34f);
+            batch.AddBox(entity.renderX - half, entity.renderY + 0.02, entity.renderZ - half,
+                half * 2.0, entity.height + 0.06, half * 2.0,
                 WorldColor{ r, g, b, 45 }, m_boxThickness + 3.2f, m_cornerMode);
-            batch.AddBox(renderX - half, renderY + 0.02, renderZ - half,
-                half * 2.0, height + 0.06, half * 2.0,
+            batch.AddBox(entity.renderX - half, entity.renderY + 0.02, entity.renderZ - half,
+                half * 2.0, entity.height + 0.06, half * 2.0,
                 WorldColor{ r, g, b, 215 }, m_boxThickness, m_cornerMode);
         }
-    }
 
-    if (m_showSkeleton) {
-        for (const EntitySnapshot& entity : players) {
-            if (entity.bot || entity.dead)
-                continue;
-            double dx = entity.x - context.localX;
-            double dy = entity.y - context.localY;
-            double dz = entity.z - context.localZ;
-            double maxDistSq = (double)m_maxDistance * (double)m_maxDistance;
-            if (m_maxDistance > 0.0f && dx * dx + dy * dy + dz * dz > maxDistSq)
-                continue;
-
-            double renderX = Interpolate(entity.lastX, entity.x, context.partialTicks) - context.originX;
-            double renderY = Interpolate(entity.lastY, entity.y, context.partialTicks) - context.originY;
-            double renderZ = Interpolate(entity.lastZ, entity.z, context.partialTicks) - context.originZ;
-            float width = entity.width <= 0.01f ? 0.6f : entity.width;
-            float height = entity.height <= 0.01f ? 1.8f : entity.height;
-            float bodyYawNow = std::fabs(entity.bodyYaw) < 0.001f ? entity.yaw : entity.bodyYaw;
-            float bodyYaw = InterpolateAngle(entity.prevBodyYaw, bodyYawNow, context.partialTicks);
-            float headYawNow = std::fabs(entity.headYaw) < 0.001f ? bodyYaw : entity.headYaw;
-            float headYaw = InterpolateAngle(entity.prevHeadYaw, headYawNow, context.partialTicks);
-            float limbAmount = (float)Interpolate(entity.prevLimbSwingAmount, entity.limbSwingAmount, context.partialTicks);
-            DrawWorldSkeletonLines(batch, renderX, renderY, renderZ, width, height,
-                bodyYaw, headYaw, entity.pitch, entity.limbSwing, limbAmount, entity.swingProgress,
-                entity.sneaking, r, g, b, m_skeletonThickness);
+        if (m_showSkeleton && entity.source) {
+            const EntitySnapshot& source = *entity.source;
+            float bodyYawNow = std::fabs(source.bodyYaw) < 0.001f ? source.yaw : source.bodyYaw;
+            float bodyYaw = InterpolateAngle(source.prevBodyYaw, bodyYawNow, context.partialTicks);
+            float headYawNow = std::fabs(source.headYaw) < 0.001f ? bodyYaw : source.headYaw;
+            float headYaw = InterpolateAngle(source.prevHeadYaw, headYawNow, context.partialTicks);
+            float limbAmount = (float)Interpolate(source.prevLimbSwingAmount, source.limbSwingAmount, context.partialTicks);
+            DrawWorldSkeletonLines(batch, entity.renderX, entity.renderY, entity.renderZ, entity.width, entity.height,
+                bodyYaw, headYaw, source.pitch, source.limbSwing, limbAmount, source.swingProgress,
+                source.sneaking, r, g, b, m_skeletonThickness);
         }
     }
 
-    batch.Flush();
     g_espOverlayCacheTick = GetTickCount();
+}
+
+void ESP::OnWorldRender(const RenderFrameContext& context) {
+    WorldRenderBatch localBatch;
+    localBatch.Begin(context.model, context.projection);
+    OnWorldRender(context, localBatch);
+    localBatch.Flush();
 }
 
 void ESP::OnWorldRender() {
@@ -477,8 +386,18 @@ void ESP::ContributeSnapshotOptions(RenderSnapshotOptions& options) const {
     if (!m_show3DBoxes && !m_showSkeleton && !m_showBoxes && !m_showHealth)
         return;
     options.players = true;
+    options.playerLastPosition = true;
+    options.playerBounds = true;
+    options.playerDead = true;
     options.playerHealth = options.playerHealth || m_showHealth;
     options.playerSkeleton = options.playerSkeleton || m_showSkeleton;
+}
+
+void ESP::ContributePlayerRenderCacheOptions(PlayerRenderCacheOptions& options) const {
+    if (!IsEnabled())
+        return;
+    options.needProjectedBox = options.needProjectedBox || m_showBoxes || m_showHealth;
+    options.needHealth = options.needHealth || m_showHealth;
 }
 
 
@@ -657,164 +576,6 @@ void ESP::OnRender() {
 }
 
 
-void ESP::DrawBoxESP(double x, double y, double z, float width, float height) {
-    float feetX, feetY;
-    
-    // Project bottom center
-    if (!Math::WorldToScreen(x, y, z, feetX, feetY)) {
-        static int failCount = 0;
-        if (failCount++ % 60 == 0)
-            Logger::Warn("ESP: WorldToScreen failed for bottom");
-        return;
-    }
-    
-    // Project a slightly padded head point. Player height is feet-to-head;
-    // adding a small pad prevents the box from sitting too low on skins.
-    float headX, headY;
-    float paddedHeight = height + 0.18f;
-    if (!Math::WorldToScreen(x, y + paddedHeight, z, headX, headY)) {
-        static int failCount = 0;
-        if (failCount++ % 60 == 0)
-            Logger::Warn("ESP: WorldToScreen failed for top");
-        return;
-    }
-    
-    // Calculate box dimensions
-    float boxHeight = fabsf(feetY - headY);
-    if (boxHeight < 8.0f || boxHeight > 900.0f) return;
-
-    float boxWidth = boxHeight * 0.36f;
-    float centerX = (feetX + headX) * 0.5f;
-    
-    ImDrawList* draw = ImGui::GetBackgroundDrawList();
-    
-    // Draw box outline
-    ImVec2 topLeft(centerX - boxWidth * 0.5f, headY);
-    ImVec2 bottomRight(centerX + boxWidth * 0.5f, feetY);
-    
-    ImU32 boxColor = IM_COL32(m_colorR, m_colorG, m_colorB, 180);
-    ImU32 outlineColor = IM_COL32(0, 0, 0, 200);
-    
-    // Black outline (thicker)
-    draw->AddRect(topLeft, bottomRight, outlineColor, 0.0f, 0, m_boxThickness + 1.0f);
-    // Colored fill
-    draw->AddRect(topLeft, bottomRight, boxColor, 0.0f, 0, m_boxThickness);
-}
-
-void ESP::Draw3DBoxESP(double x, double y, double z, float width, float height) {
-    ProjectedBounds bounds;
-    if (!ProjectEntityBounds(x, y, z, width, height, bounds))
-        return;
-
-    ImDrawList* draw = ImGui::GetBackgroundDrawList();
-    ImU32 color = IM_COL32(m_colorR, m_colorG, m_colorB, 210);
-    ImU32 glow = IM_COL32(m_colorR, m_colorG, m_colorB, 42);
-    int edges[12][2] = {
-        {0, 1}, {1, 2}, {2, 3}, {3, 0},
-        {4, 5}, {5, 6}, {6, 7}, {7, 4},
-        {0, 4}, {1, 5}, {2, 6}, {3, 7}
-    };
-
-    for (int i = 0; i < 12; ++i)
-        draw->AddLine(bounds.corners[edges[i][0]], bounds.corners[edges[i][1]], glow, m_boxThickness + 4.0f);
-    for (int i = 0; i < 12; ++i)
-        DrawLineOutlined(draw, bounds.corners[edges[i][0]], bounds.corners[edges[i][1]], color, m_boxThickness);
-}
-
-void ESP::DrawHealthBar(double x, double y, double z, float width, float height, float health, float maxHealth) {
-    ProjectedBounds bounds;
-    if (!ProjectEntityBounds(x, y, z, width, height, bounds))
-        return;
-
-    if (maxHealth <= 0.0f) maxHealth = 20.0f;
-    float ratio = ClampFloat(health / maxHealth, 0.0f, 1.0f);
-    float barH = bounds.max.y - bounds.min.y;
-    if (barH < 8.0f) return;
-
-    ImDrawList* draw = ImGui::GetBackgroundDrawList();
-    float xBar = bounds.min.x - 7.0f;
-    ImVec2 bgMin(xBar, bounds.min.y);
-    ImVec2 bgMax(xBar + 3.0f, bounds.max.y);
-    ImVec2 fillMin(xBar, bounds.max.y - barH * ratio);
-    ImVec2 fillMax(xBar + 3.0f, bounds.max.y);
-
-    draw->AddRectFilled(ImVec2(bgMin.x - 1.0f, bgMin.y - 1.0f), ImVec2(bgMax.x + 1.0f, bgMax.y + 1.0f), IM_COL32(0, 0, 0, 190), 2.0f);
-    draw->AddRectFilled(bgMin, bgMax, IM_COL32(25, 28, 30, 230), 2.0f);
-    draw->AddRectFilled(fillMin, fillMax, HealthColor(ratio), 2.0f);
-
-    if (barH > 42.0f) {
-        char hpText[12];
-        snprintf(hpText, sizeof(hpText), "%.0f", health);
-        ImVec2 textSize = ImGui::CalcTextSize(hpText);
-        draw->AddText(ImVec2(xBar - textSize.x * 0.5f + 1.0f, fillMin.y - textSize.y - 2.0f),
-            IM_COL32(235, 245, 239, 230), hpText);
-    }
-}
-
-void ESP::DrawSkeletonESP(double x, double y, double z, float width, float height, float yaw) {
-    constexpr float PI = 3.14159265358979323846f;
-    float yawRad = (yaw + 90.0f) * PI / 180.0f;
-    double sideX = cos(yawRad);
-    double sideZ = sin(yawRad);
-
-    float shoulderW = MaxFloat(width * 0.88f, 0.44f);
-    float hipW = MaxFloat(width * 0.58f, 0.30f);
-    float armW = MaxFloat(width * 1.08f, 0.54f);
-    float legW = MaxFloat(width * 0.42f, 0.24f);
-
-    double footY = y + 0.04;
-    double kneeY = y + height * 0.46;
-    double hipY = y + height * 0.54;
-    double chestY = y + height * 0.76;
-    double neckY = y + height * 0.88;
-    double headY = y + height + 0.06;
-
-    auto joint = [&](double off, double yy, ImVec2& out) -> bool {
-        return ProjectPoint(x + sideX * off, yy, z + sideZ * off, out);
-    };
-
-    ImVec2 head, neck, chest, hip;
-    if (!ProjectPoint(x, headY, z, head) ||
-        !ProjectPoint(x, neckY, z, neck) ||
-        !ProjectPoint(x, chestY, z, chest) ||
-        !ProjectPoint(x, hipY, z, hip))
-        return;
-
-    ImVec2 lShoulder, rShoulder, lElbow, rElbow, lHand, rHand, lHip, rHip, lKnee, rKnee, lFoot, rFoot;
-    if (!joint(-shoulderW, chestY, lShoulder) ||
-        !joint(shoulderW, chestY, rShoulder) ||
-        !joint(-armW, y + height * 0.62, lElbow) ||
-        !joint(armW, y + height * 0.62, rElbow) ||
-        !joint(-armW * 0.92f, y + height * 0.42, lHand) ||
-        !joint(armW * 0.92f, y + height * 0.42, rHand) ||
-        !joint(-hipW, hipY, lHip) ||
-        !joint(hipW, hipY, rHip) ||
-        !joint(-legW, kneeY, lKnee) ||
-        !joint(legW, kneeY, rKnee) ||
-        !joint(-legW * 0.70f, footY, lFoot) ||
-        !joint(legW * 0.70f, footY, rFoot))
-        return;
-
-    ImDrawList* draw = ImGui::GetBackgroundDrawList();
-    ImU32 color = IM_COL32(235, 255, 244, 220);
-    ImU32 accent = IM_COL32(m_colorR, m_colorG, m_colorB, 210);
-    float t = MaxFloat(1.1f, m_skeletonThickness);
-
-    DrawLineOutlined(draw, head, neck, accent, t);
-    DrawLineOutlined(draw, neck, chest, color, t);
-    DrawLineOutlined(draw, chest, hip, color, t);
-    DrawLineOutlined(draw, lShoulder, rShoulder, accent, t);
-    DrawLineOutlined(draw, lShoulder, lElbow, color, t);
-    DrawLineOutlined(draw, lElbow, lHand, color, t);
-    DrawLineOutlined(draw, rShoulder, rElbow, color, t);
-    DrawLineOutlined(draw, rElbow, rHand, color, t);
-    DrawLineOutlined(draw, lHip, rHip, accent, t);
-    DrawLineOutlined(draw, lHip, lKnee, color, t);
-    DrawLineOutlined(draw, lKnee, lFoot, color, t);
-    DrawLineOutlined(draw, rHip, rKnee, color, t);
-    DrawLineOutlined(draw, rKnee, rFoot, color, t);
-}
-
 void ESP::DrawSettings() {
     ToggleRow("3D Boxes", &m_show3DBoxes);
     ToggleRow("2D Boxes", &m_showBoxes);
@@ -840,32 +601,7 @@ void ESP::DrawSettings() {
     ImGui::SliderFloat("##esp_dist", &m_maxDistance, 24.0f, 192.0f, distBuf);
     
     ImGui::Spacing();
-    ImGui::TextColored(ImColor(155, 231, 183, 230), "Box Color");
-    ColorSliderRow("Red", &m_colorR, UICol(235, 85, 95));
-    ColorSliderRow("Green", &m_colorG, UICol(105, 230, 155));
-    ColorSliderRow("Blue", &m_colorB, UICol(90, 155, 255));
-    
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::Spacing();
-    
-    // Color presets
-    ImGui::TextColored(ImColor(118, 128, 126, 255), "PRESETS");
-    if (ImGui::Button("Cyan", ImVec2(52, 26))) {
-        m_colorR = 0; m_colorG = 200; m_colorB = 255;
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Green", ImVec2(58, 26))) {
-        m_colorR = 0; m_colorG = 255; m_colorB = 0;
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Red", ImVec2(48, 26))) {
-        m_colorR = 255; m_colorG = 0; m_colorB = 0;
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("White", ImVec2(56, 26))) {
-        m_colorR = 255; m_colorG = 255; m_colorB = 255;
-    }
+    ColorControls::ColorControlRGB("Box Color", m_colorR, m_colorG, m_colorB);
 }
 
 nlohmann::json ESP::SaveSettings() const {

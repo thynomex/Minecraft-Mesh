@@ -7,6 +7,7 @@ public:
     void OnWorldRender() override;
     void OnRender() override;
     void OnWorldRender(const RenderFrameContext& context) override;
+    void OnWorldRender(const RenderFrameContext& context, WorldRenderBatch& batch) override;
     void OnRender(const RenderFrameContext& context) override;
     void DrawSettings() override;
     nlohmann::json SaveSettings() const override;

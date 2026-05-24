@@ -1,5 +1,7 @@
 #include "autotool.h"
 #include "../../../../sdk/net/minecraft/client/Minecraft.h"
+#include "../../../../sdk/net/minecraft/entity/Entity.h"
+#include "../../../../sdk/net/minecraft/util/Vec3.h"
 #include "../../../../utilities/item_utils.h"
 #include "../../../../java/java.h"
 #include "imgui.h"
@@ -7,6 +9,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <cmath>
 #include <string>
 
 static std::string Lower(std::string value) {
@@ -52,16 +55,296 @@ static jobject CallObjectAnyArg(JNIEnv* env, jobject obj, const char* const* nam
     return result;
 }
 
-static std::string TargetBlockName() {
+static int CallIntAny(JNIEnv* env, jobject obj, const char* const* names, int count) {
+    if (!env || !obj) return 0;
+    jclass cls = env->GetObjectClass(obj);
+    jmethodID method = FindMethod(env, cls, names, count, "()I");
+    int result = method ? env->CallIntMethod(obj, method) : 0;
+    if (env->ExceptionCheck())
+        env->ExceptionClear();
+    if (cls) env->DeleteLocalRef(cls);
+    return result;
+}
+
+static jobject GetObjectFieldAny(JNIEnv* env, jobject obj, const char* const* names, int nameCount,
+                                 const char* const* sigs, int sigCount) {
+    if (!env || !obj) return nullptr;
+    jclass cls = env->GetObjectClass(obj);
+    if (!cls) return nullptr;
+
+    jobject result = nullptr;
+    for (int i = 0; i < nameCount && !result; ++i) {
+        for (int s = 0; s < sigCount && !result; ++s) {
+            jfieldID field = env->GetFieldID(cls, names[i], sigs[s]);
+            if (!field) {
+                if (env->ExceptionCheck()) env->ExceptionClear();
+                continue;
+            }
+            result = env->GetObjectField(obj, field);
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+                result = nullptr;
+            }
+        }
+    }
+
+    env->DeleteLocalRef(cls);
+    return result;
+}
+
+static bool MouseOverHitIsBlock(JNIEnv* env, jobject mouseOver) {
+    if (!env || !mouseOver)
+        return false;
+
+    const char* typeNames[] = { "field_72313_a", "typeOfHit", "a" };
+    const char* typeSigs[] = {
+        "Lauh$a;",
+        "Laui$a;",
+        "Lnet/minecraft/util/MovingObjectPosition$MovingObjectType;"
+    };
+    jobject type = GetObjectFieldAny(env, mouseOver, typeNames, 3, typeSigs, 3);
+    if (!type)
+        return false;
+
+    bool isBlock = false;
+    jclass enumClass = env->GetObjectClass(type);
+    jmethodID ordinalMethod = enumClass ? env->GetMethodID(enumClass, "ordinal", "()I") : nullptr;
+    if (ordinalMethod) {
+        jint ordinal = env->CallIntMethod(type, ordinalMethod);
+        if (!env->ExceptionCheck())
+            isBlock = (ordinal == 1);
+        else
+            env->ExceptionClear();
+    } else if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+    }
+
+    if (enumClass) env->DeleteLocalRef(enumClass);
+    env->DeleteLocalRef(type);
+    return isBlock;
+}
+
+static float CallFloatAny(JNIEnv* env, jobject obj, const char* const* names, int nameCount,
+                          const char* const* sigs, int sigCount, jobject arg) {
+    if (!env || !obj || !arg) return -1.0f;
+    jclass cls = env->GetObjectClass(obj);
+    if (!cls) return -1.0f;
+
+    for (int i = 0; i < nameCount; ++i) {
+        for (int s = 0; s < sigCount; ++s) {
+            jmethodID method = env->GetMethodID(cls, names[i], sigs[s]);
+            if (!method) {
+                if (env->ExceptionCheck()) env->ExceptionClear();
+                continue;
+            }
+
+            float result = env->CallFloatMethod(obj, method, arg);
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+                continue;
+            }
+            env->DeleteLocalRef(cls);
+            return result;
+        }
+    }
+
+    env->DeleteLocalRef(cls);
+    return -1.0f;
+}
+
+static jobject CallItemGetter(JNIEnv* env, jobject stack) {
+    if (!env || !stack) return nullptr;
+    const char* names[] = { "func_77973_b", "getItem", "b" };
+    const char* sigs[] = { "()Lzw;", "()Lnet/minecraft/item/Item;", "()Ljava/lang/Object;" };
+    jclass cls = env->GetObjectClass(stack);
+    if (!cls) return nullptr;
+
+    jobject item = nullptr;
+    for (const char* name : names) {
+        for (const char* sig : sigs) {
+            jmethodID method = env->GetMethodID(cls, name, sig);
+            if (!method) {
+                if (env->ExceptionCheck()) env->ExceptionClear();
+                continue;
+            }
+            item = env->CallObjectMethod(stack, method);
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+                item = nullptr;
+            }
+            break;
+        }
+        if (item) break;
+    }
+
+    env->DeleteLocalRef(cls);
+    return item;
+}
+
+static float ToolSpeedAgainstBlock(JNIEnv* env, jobject stack, jobject block) {
+    if (!env || !stack || !block) return -1.0f;
+
+    const char* stackMethods[] = { "func_150997_a", "getStrVsBlock", "a" };
+    const char* stackSigs[] = {
+        "(Lafh;)F",
+        "(Lnet/minecraft/block/Block;)F"
+    };
+    float speed = CallFloatAny(env, stack, stackMethods, 3, stackSigs, 2, block);
+    if (speed >= 0.0f)
+        return speed;
+
+    jobject item = CallItemGetter(env, stack);
+    if (!item)
+        return -1.0f;
+
+    jclass itemClass = env->GetObjectClass(item);
+    const char* itemMethods[] = { "func_150893_a", "getStrVsBlock", "a" };
+    const char* itemSigs[] = {
+        "(Lzx;Lafh;)F",
+        "(Lnet/minecraft/item/ItemStack;Lnet/minecraft/block/Block;)F"
+    };
+
+    for (const char* name : itemMethods) {
+        for (const char* sig : itemSigs) {
+            jmethodID method = itemClass ? env->GetMethodID(itemClass, name, sig) : nullptr;
+            if (!method) {
+                if (env->ExceptionCheck()) env->ExceptionClear();
+                continue;
+            }
+            speed = env->CallFloatMethod(item, method, stack, block);
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+                continue;
+            }
+            if (itemClass) env->DeleteLocalRef(itemClass);
+            env->DeleteLocalRef(item);
+            return speed;
+        }
+    }
+
+    if (itemClass) env->DeleteLocalRef(itemClass);
+    env->DeleteLocalRef(item);
+    return -1.0f;
+}
+
+static float CurrentBlockReachDistance(JNIEnv* env) {
+    constexpr float kSurvivalReach = 4.5f;
+    if (!env) return kSurvivalReach;
+
+    jobject mc = Minecraft::GetInstance();
+    if (!mc) return kSurvivalReach;
+    jclass mcClass = env->GetObjectClass(mc);
+    if (!mcClass) return kSurvivalReach;
+
+    jobject controller = nullptr;
+    const char* fieldNames[] = { "field_71442_b", "playerController", "c" };
+    const char* fieldSigs[] = {
+        "Lbda;",
+        "Lnet/minecraft/client/multiplayer/PlayerControllerMP;",
+        "Ljava/lang/Object;"
+    };
+    for (const char* name : fieldNames) {
+        for (const char* sig : fieldSigs) {
+            jfieldID field = env->GetFieldID(mcClass, name, sig);
+            if (!field) {
+                if (env->ExceptionCheck()) env->ExceptionClear();
+                continue;
+            }
+            controller = env->GetObjectField(mc, field);
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+                controller = nullptr;
+            }
+            break;
+        }
+        if (controller) break;
+    }
+    env->DeleteLocalRef(mcClass);
+
+    if (!controller)
+        return kSurvivalReach;
+
+    float reach = kSurvivalReach;
+    jclass controllerClass = env->GetObjectClass(controller);
+    const char* methodNames[] = { "func_78757_d", "getBlockReachDistance", "d" };
+    for (const char* name : methodNames) {
+        jmethodID method = controllerClass ? env->GetMethodID(controllerClass, name, "()F") : nullptr;
+        if (!method) {
+            if (env->ExceptionCheck()) env->ExceptionClear();
+            continue;
+        }
+        reach = env->CallFloatMethod(controller, method);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            reach = kSurvivalReach;
+            continue;
+        }
+        break;
+    }
+
+    if (controllerClass) env->DeleteLocalRef(controllerClass);
+    env->DeleteLocalRef(controller);
+    if (reach < 1.0f || reach > 6.0f)
+        reach = kSurvivalReach;
+    return reach;
+}
+
+static bool MouseHitWithinReach(JNIEnv* env, jobject mouseOver) {
+    if (!env || !mouseOver)
+        return false;
+
+    if (!MouseOverHitIsBlock(env, mouseOver))
+        return false;
+
+    const char* hitNames[] = { "field_72307_f", "hitVec", "f" };
+    const char* hitSigs[] = { "Laui;", "Lnet/minecraft/util/Vec3;" };
+    jobject hitVec = GetObjectFieldAny(env, mouseOver, hitNames, 3, hitSigs, 2);
+    if (!hitVec)
+        return false;
+
+    jobject player = Minecraft::GetThePlayer();
+    if (!player) {
+        env->DeleteLocalRef(hitVec);
+        return false;
+    }
+
+    double px = Entity::GetPosX(player);
+    double py = Entity::GetPosY(player) + Entity::GetEyeHeight(player);
+    double pz = Entity::GetPosZ(player);
+    env->DeleteLocalRef(player);
+
+    double dx = Vec3::GetX(hitVec) - px;
+    double dy = Vec3::GetY(hitVec) - py;
+    double dz = Vec3::GetZ(hitVec) - pz;
+    env->DeleteLocalRef(hitVec);
+
+    double reach = (double)CurrentBlockReachDistance(env) + 0.01;
+    return dx * dx + dy * dy + dz * dz <= reach * reach;
+}
+
+struct TargetBlockInfo {
+    jobject block = nullptr;
+    std::string name;
+};
+
+static bool IsAirBlockName(const std::string& block);
+
+static TargetBlockInfo TargetBlock() {
     JNIEnv* env = Java::GetEnv();
-    if (!env) return "";
+    if (!env) return {};
 
     jobject mouseOver = Minecraft::GetObjectMouseOver();
     jobject world = Minecraft::GetTheWorld();
     if (!mouseOver || !world) {
         if (mouseOver) env->DeleteLocalRef(mouseOver);
         if (world) env->DeleteLocalRef(world);
-        return "";
+        return {};
+    }
+
+    if (!MouseHitWithinReach(env, mouseOver)) {
+        env->DeleteLocalRef(mouseOver);
+        env->DeleteLocalRef(world);
+        return {};
     }
 
     const char* posMethods[] = { "func_178782_a", "getBlockPos", "a" };
@@ -69,7 +352,7 @@ static std::string TargetBlockName() {
     if (!blockPos)
         blockPos = CallObjectAny(env, mouseOver, posMethods, 3, "()Lnet/minecraft/util/BlockPos;");
 
-    std::string result;
+    TargetBlockInfo result;
     if (blockPos) {
         const char* stateMethods[] = { "func_180495_p", "getBlockState", "p" };
         jobject state = CallObjectAnyArg(env, world, stateMethods, 3, "(Lcj;)Lalz;", blockPos);
@@ -77,11 +360,17 @@ static std::string TargetBlockName() {
             state = CallObjectAnyArg(env, world, stateMethods, 3, "(Lnet/minecraft/util/BlockPos;)Lnet/minecraft/block/state/IBlockState;", blockPos);
         if (state) {
             const char* blockMethods[] = { "func_177230_c", "getBlock", "c" };
-            jobject block = CallObjectAny(env, state, blockMethods, 3, "()Lafh;");
-            if (!block)
-                block = CallObjectAny(env, state, blockMethods, 3, "()Lnet/minecraft/block/Block;");
-            result = Lower(ItemUtils::JavaToString(env, block ? block : state));
-            if (block) env->DeleteLocalRef(block);
+            result.block = CallObjectAny(env, state, blockMethods, 3, "()Lafh;");
+            if (!result.block)
+                result.block = CallObjectAny(env, state, blockMethods, 3, "()Lnet/minecraft/block/Block;");
+            result.name = Lower(ItemUtils::JavaToString(env, result.block ? result.block : state));
+            if (IsAirBlockName(result.name)) {
+                if (result.block) {
+                    env->DeleteLocalRef(result.block);
+                    result.block = nullptr;
+                }
+                result.name.clear();
+            }
             env->DeleteLocalRef(state);
         }
         env->DeleteLocalRef(blockPos);
@@ -97,6 +386,15 @@ static bool ContainsAny(const std::string& value, std::initializer_list<const ch
         if (value.find(needle) != std::string::npos)
             return true;
     return false;
+}
+
+static bool IsAirBlockName(const std::string& block) {
+    return block.empty() ||
+           block == "air" ||
+           block == "tile.air" ||
+           block.find("tile.air") != std::string::npos ||
+           block.find("minecraft:air") != std::string::npos ||
+           block.find("block{minecraft:air}") != std::string::npos;
 }
 
 static const char* PreferredToolForBlock(const std::string& block) {
@@ -125,28 +423,65 @@ static bool IsToolKind(const std::string& itemName, const char* kind) {
 }
 
 static int FindHotbarToolKind(const char* kind) {
+    HotbarCache::Refresh(false);
     for (int i = 0; i < 9; ++i) {
-        if (IsToolKind(ItemUtils::GetHotbarItemName(i), kind))
+        if (IsToolKind(HotbarCache::Slot(i).displayName, kind))
             return i;
     }
     return -1;
 }
 
-static int FindBestTool(const std::string& blockName) {
+static int FindBestTool(jobject block, const std::string& blockName) {
+    if (!block && IsAirBlockName(blockName))
+        return -1;
+
     const char* preferred = PreferredToolForBlock(blockName);
+    HotbarCache::Refresh(true);
+
+    JNIEnv* env = Java::GetEnv();
+    if (env && block) {
+        jobject player = Minecraft::GetThePlayer();
+        jobject inv = ItemUtils::GetInventory(env, player);
+        int current = ItemUtils::GetCurrentSlot();
+        float currentSpeed = -1.0f;
+        float bestSpeed = -1.0f;
+        int bestSlot = -1;
+
+        for (int i = 0; inv && i < 9; ++i) {
+            jobject stack = ItemUtils::GetHotbarStack(env, inv, i);
+            if (!stack)
+                continue;
+
+            float speed = ToolSpeedAgainstBlock(env, stack, block);
+            if (i == current)
+                currentSpeed = speed;
+            if (speed > bestSpeed + 0.001f) {
+                bestSpeed = speed;
+                bestSlot = i;
+            }
+            env->DeleteLocalRef(stack);
+        }
+
+        if (inv) env->DeleteLocalRef(inv);
+        if (player) env->DeleteLocalRef(player);
+
+        if (bestSlot >= 0 && bestSpeed > 1.0f && bestSpeed > currentSpeed + 0.001f)
+            return bestSlot;
+        if (current >= 0 && current <= 8 && currentSpeed >= bestSpeed - 0.001f && currentSpeed > 1.0f)
+            return current;
+    }
+
     if (preferred) {
         int slot = FindHotbarToolKind(preferred);
         if (slot >= 0) return slot;
     }
-    int current = ItemUtils::GetCurrentSlot();
-    std::string currentName = Lower(ItemUtils::GetHotbarItemName(current));
+    if (!block)
+        return -1;
+    int current = HotbarCache::CurrentSlot();
+    std::string currentName = HotbarCache::Slot(current).lowerName;
     if (IsToolKind(currentName, "axe") || IsToolKind(currentName, "pickaxe") || IsToolKind(currentName, "shovel"))
         return current;
-    int pickaxe = FindHotbarToolKind("pickaxe");
-    if (pickaxe >= 0) return pickaxe;
-    int axe = FindHotbarToolKind("axe");
-    if (axe >= 0) return axe;
-    return FindHotbarToolKind("shovel");
+    return -1;
 }
 
 void AutoTool::OnEnable() {
@@ -178,8 +513,16 @@ void AutoTool::OnUpdate() {
     if (GetTickCount() - m_holdStart < (DWORD)m_delayMs) return;
 
     int slot = -1;
-    if (m_allowTool)
-        slot = FindBestTool(TargetBlockName());
+    TargetBlockInfo target{};
+    if (m_allowTool) {
+        target = TargetBlock();
+        if (target.block || !target.name.empty())
+            slot = FindBestTool(target.block, target.name);
+    }
+    if (target.block) {
+        JNIEnv* env = Java::GetEnv();
+        if (env) env->DeleteLocalRef(target.block);
+    }
     if (slot < 0 && m_allowSword)
         slot = FindHotbarToolKind("sword");
     if (slot >= 0)

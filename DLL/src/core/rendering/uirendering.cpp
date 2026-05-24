@@ -5,6 +5,7 @@
 #include "intro/intro.h"
 #include "../modulehandler/modulehandler.h"
 #include "../utilities/logger.h"
+#include "../utilities/config.h"
 #include "../utilities/math/math.h"
 #include "render_performance.h"
 #include "notification_manager.h"
@@ -31,19 +32,26 @@ glOrtho_t o_glOrtho = nullptr;
 static bool g_imguiInitialized = false;
 static int g_frameCount = 0;
 static HDC g_lastHDC = nullptr;
+static bool g_worldRenderedThisFrame = false;
 
 static RenderFrameContext BuildRenderFrameContext() {
+    bool perfDebug = Config::PerformanceDebug();
+    double startMs = perfDebug ? RenderPerformance::NowMs() : 0.0;
     RenderFrameContext ctx{};
     ctx.tick = GetTickCount();
     ctx.frameId = g_frameCount;
     ctx.env = Java::GetEnv();
-    if (!ctx.env)
+    if (!ctx.env) {
+        if (perfDebug) RenderPerformance::AddRenderContext(RenderPerformance::NowMs() - startMs, false);
         return ctx;
+    }
 
     ctx.world = Minecraft::GetTheWorld();
     ctx.localPlayer = Minecraft::GetThePlayer();
-    if (!ctx.world || !ctx.localPlayer)
+    if (!ctx.world || !ctx.localPlayer) {
+        if (perfDebug) RenderPerformance::AddRenderContext(RenderPerformance::NowMs() - startMs, false);
         return ctx;
+    }
 
     ctx.partialTicks = Minecraft::GetTimer();
     ctx.localX = Entity::GetPosX(ctx.localPlayer);
@@ -57,6 +65,7 @@ static RenderFrameContext BuildRenderFrameContext() {
         Math::GetRenderOrigin(ctx.originX, ctx.originY, ctx.originZ);
     glGetIntegerv(GL_VIEWPORT, ctx.viewport);
     ctx.valid = matrices && ctx.viewport[2] > 0 && ctx.viewport[3] > 0;
+    if (perfDebug) RenderPerformance::AddRenderContext(RenderPerformance::NowMs() - startMs, ctx.valid);
     return ctx;
 }
 
@@ -78,6 +87,12 @@ void APIENTRY Hooked_glOrtho(GLdouble left, GLdouble right, GLdouble bottom, GLd
     // Capturing just before that gives ESP the real 3D matrices for this frame.
     if (fabs(zNear - 1000.0) < 0.01 && fabs(zFar - 3000.0) < 0.01) {
         Math::CaptureWorldMatrices();
+        if (g_imguiInitialized && !g_worldRenderedThisFrame) {
+            RenderFrameContext frameContext = BuildRenderFrameContext();
+            ModuleManager::RenderWorld(frameContext);
+            CleanupRenderFrameContext(frameContext);
+            g_worldRenderedThisFrame = true;
+        }
     }
     o_glOrtho(left, right, bottom, top, zNear, zFar);
 }
@@ -184,10 +199,10 @@ BOOL APIENTRY Hooked_wglSwapBuffers(HDC hdc) {
 
         RenderFrameContext frameContext = BuildRenderFrameContext();
 
-        // Draw world-attached ESP before ImGui. Some Forge/Feather builds do not
-        // hit the vanilla glOrtho(1000, 3000) boundary, so SwapBuffers is the
-        // reliable frame point and modules load the game's ActiveRenderInfo matrices.
-        ModuleManager::RenderWorld(frameContext);
+        if (!g_worldRenderedThisFrame) {
+            ModuleManager::RenderWorld(frameContext);
+            g_worldRenderedThisFrame = true;
+        }
         
         // Retry getting Minecraft instance using SDK discovery
         if (!StrayCache::mcInstance && g_frameCount % 60 == 0) {
@@ -249,6 +264,7 @@ BOOL APIENTRY Hooked_wglSwapBuffers(HDC hdc) {
         ImGui::Render();
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         CleanupRenderFrameContext(frameContext);
+        g_worldRenderedThisFrame = false;
     }
     
     return o_wglSwapBuffers(hdc);
@@ -342,11 +358,13 @@ void UIRendering::Render(const RenderFrameContext& context) {
     
     // Call OnRender for all enabled modules (ArrayList, etc.)
     auto& modules = ModuleManager::GetModules();
+    bool perfDebug = Config::PerformanceDebug();
     for (auto& mod : modules) {
         if (mod->IsEnabled()) {
-            double startMs = RenderPerformance::NowMs();
+            double startMs = perfDebug ? RenderPerformance::NowMs() : 0.0;
             mod->OnRender(context);
-            RenderPerformance::AddModuleRender(mod->GetName().c_str(), RenderPerformance::NowMs() - startMs, false);
+            if (perfDebug)
+                RenderPerformance::AddModuleRender(mod->GetName().c_str(), RenderPerformance::NowMs() - startMs, false);
         }
     }
     NotificationManager::Render();

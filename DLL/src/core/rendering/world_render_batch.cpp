@@ -12,7 +12,17 @@ void WorldRenderBatch::Begin(const double model[16], const double projection[16]
 
 void WorldRenderBatch::AddLine(WorldVec3 a, WorldVec3 b, WorldColor color, float thickness) {
     if (!m_begun) return;
-    m_lines.push_back({ a, b, color, thickness });
+    m_lines.push_back({ a, b, color, thickness, false });
+}
+
+void WorldRenderBatch::AddDepthLine(WorldVec3 a, WorldVec3 b, WorldColor color, float thickness) {
+    if (!m_begun) return;
+    m_lines.push_back({ a, b, color, thickness, true });
+}
+
+void WorldRenderBatch::AddTracer(double x, double y, double z, WorldColor color, float thickness) {
+    if (!m_begun) return;
+    AddLine({ 0.0, 0.0, 0.0 }, { x, y, z }, color, thickness);
 }
 
 void WorldRenderBatch::AddBox(double x, double y, double z, double w, double h, double d, WorldColor color, float thickness, bool cornerMode) {
@@ -60,7 +70,8 @@ void WorldRenderBatch::AddLineStrip(const std::vector<WorldVec3>& points, WorldC
 
 void WorldRenderBatch::Flush() {
     if (!m_begun) return;
-    double startMs = RenderPerformance::NowMs();
+    bool perfDebug = RenderPerformance::Enabled();
+    double startMs = perfDebug ? RenderPerformance::NowMs() : 0.0;
 
     GLint previousMatrixMode = GL_MODELVIEW;
     glGetIntegerv(GL_MATRIX_MODE, &previousMatrixMode);
@@ -77,12 +88,18 @@ void WorldRenderBatch::Flush() {
     GLboolean blend = glIsEnabled(GL_BLEND);
     GLboolean lineSmooth = glIsEnabled(GL_LINE_SMOOTH);
     GLboolean cull = glIsEnabled(GL_CULL_FACE);
+    GLboolean fog = glIsEnabled(GL_FOG);
+    GLboolean lighting = glIsEnabled(GL_LIGHTING);
+    GLboolean alphaTest = glIsEnabled(GL_ALPHA_TEST);
     GLboolean depthMask = GL_TRUE;
     glGetBooleanv(GL_DEPTH_WRITEMASK, &depthMask);
 
     glDisable(GL_TEXTURE_2D);
     glDisable(GL_CULL_FACE);
     glDisable(GL_DEPTH_TEST);
+    glDisable(GL_FOG);
+    glDisable(GL_LIGHTING);
+    glDisable(GL_ALPHA_TEST);
     glDepthMask(GL_FALSE);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -112,37 +129,36 @@ void WorldRenderBatch::Flush() {
     }
     if (filling) glEnd();
 
-    struct LineGroup {
-        WorldColor color;
-        float thickness;
-        std::vector<const Line*> lines;
-    };
-    std::vector<LineGroup> groups;
-    groups.reserve(8);
-    for (const Line& line : m_lines) {
-        LineGroup* group = nullptr;
-        for (LineGroup& candidate : groups) {
-            if (std::fabs(candidate.thickness - line.thickness) <= 0.01f &&
-                candidate.color.r == line.color.r && candidate.color.g == line.color.g &&
-                candidate.color.b == line.color.b && candidate.color.a == line.color.a) {
-                group = &candidate;
-                break;
-            }
-        }
-        if (!group) {
-            groups.push_back({ line.color, line.thickness, {} });
-            group = &groups.back();
-        }
-        group->lines.push_back(&line);
-    }
+    std::sort(m_lines.begin(), m_lines.end(), [](const Line& a, const Line& b) {
+        if (a.depthTest != b.depthTest)
+            return a.depthTest > b.depthTest;
+        if (std::fabs(a.thickness - b.thickness) > 0.01f)
+            return a.thickness > b.thickness;
+        if (a.color.r != b.color.r) return a.color.r < b.color.r;
+        if (a.color.g != b.color.g) return a.color.g < b.color.g;
+        if (a.color.b != b.color.b) return a.color.b < b.color.b;
+        return a.color.a < b.color.a;
+    });
 
-    for (const LineGroup& group : groups) {
-        glLineWidth(group.thickness);
-        glColor4ub(group.color.r, group.color.g, group.color.b, group.color.a);
+    int groups = 0;
+    size_t i = 0;
+    while (i < m_lines.size()) {
+        const Line& first = m_lines[i];
+        if (first.depthTest) glEnable(GL_DEPTH_TEST);
+        else glDisable(GL_DEPTH_TEST);
+        glLineWidth(first.thickness);
+        glColor4ub(first.color.r, first.color.g, first.color.b, first.color.a);
         glBegin(GL_LINES);
-        for (const Line* line : group.lines) {
-            glVertex3d(line->a.x, line->a.y, line->a.z);
-            glVertex3d(line->b.x, line->b.y, line->b.z);
+        ++groups;
+        for (; i < m_lines.size(); ++i) {
+            const Line& line = m_lines[i];
+            if (std::fabs(line.thickness - first.thickness) > 0.01f ||
+                line.depthTest != first.depthTest ||
+                line.color.r != first.color.r || line.color.g != first.color.g ||
+                line.color.b != first.color.b || line.color.a != first.color.a)
+                break;
+            glVertex3d(line.a.x, line.a.y, line.a.z);
+            glVertex3d(line.b.x, line.b.y, line.b.z);
         }
         glEnd();
     }
@@ -152,6 +168,9 @@ void WorldRenderBatch::Flush() {
     if (blend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
     if (lineSmooth) glEnable(GL_LINE_SMOOTH); else glDisable(GL_LINE_SMOOTH);
     if (cull) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE);
+    if (fog) glEnable(GL_FOG); else glDisable(GL_FOG);
+    if (lighting) glEnable(GL_LIGHTING); else glDisable(GL_LIGHTING);
+    if (alphaTest) glEnable(GL_ALPHA_TEST); else glDisable(GL_ALPHA_TEST);
     glDepthMask(depthMask);
 
     glMatrixMode(GL_PROJECTION);
@@ -159,8 +178,10 @@ void WorldRenderBatch::Flush() {
     glMatrixMode(GL_MODELVIEW);
     glPopMatrix();
     glMatrixMode(previousMatrixMode);
-    RenderPerformance::AddBatchFlush(RenderPerformance::NowMs() - startMs,
-        (int)m_lines.size(), (int)m_filledBoxes.size(), (int)groups.size());
+    if (perfDebug) {
+        RenderPerformance::AddBatchFlush(RenderPerformance::NowMs() - startMs,
+            (int)m_lines.size(), (int)m_filledBoxes.size(), groups);
+    }
 }
 
 void WorldRenderBatch::Clear() {

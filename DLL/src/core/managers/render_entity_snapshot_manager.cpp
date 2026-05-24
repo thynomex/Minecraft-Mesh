@@ -11,6 +11,7 @@
 #include "../sdk/net/minecraft/world/World.h"
 #include "../utilities/logger.h"
 #include <algorithm>
+#include <unordered_map>
 
 namespace {
 std::vector<EntitySnapshot> g_entities;
@@ -32,6 +33,16 @@ jclass g_classClass = nullptr;
 jmethodID g_getItemStack = nullptr;
 jmethodID g_stackDisplayName = nullptr;
 jfieldID g_stackSizeField = nullptr;
+
+struct StringCacheEntry { std::string value; DWORD tick = 0; };
+struct CharCacheEntry { char value = 0; DWORD tick = 0; };
+struct BoolCacheEntry { bool value = false; DWORD tick = 0; };
+std::unordered_map<std::string, StringCacheEntry> g_teamCache;
+std::unordered_map<std::string, CharCacheEntry> g_colorCache;
+std::unordered_map<std::string, BoolCacheEntry> g_botCache;
+constexpr DWORD kTeamCacheMs = 500;
+constexpr DWORD kColorCacheMs = 500;
+constexpr DWORD kBotCacheMs = 250;
 
 void ClearJni(JNIEnv* env) {
     if (env && env->ExceptionCheck())
@@ -122,6 +133,53 @@ std::string RuntimeClassName(JNIEnv* env, jobject obj) {
 
 bool IsInstance(JNIEnv* env, jobject entity, jclass clazz) {
     return env && entity && clazz && env->IsInstanceOf(entity, clazz);
+}
+
+std::string CachedTeamName(jobject entity, const std::string& key) {
+    DWORD now = GetTickCount();
+    if (!key.empty()) {
+        auto it = g_teamCache.find(key);
+        if (it != g_teamCache.end() && now - it->second.tick <= kTeamCacheMs)
+            return it->second.value;
+    }
+    std::string value = Entity::GetTeamName(entity);
+    if (!key.empty()) {
+        if (g_teamCache.size() > 256) g_teamCache.clear();
+        g_teamCache[key] = { value, now };
+    }
+    return value;
+}
+
+char CachedNameColor(jobject entity, const std::string& key) {
+    DWORD now = GetTickCount();
+    if (!key.empty()) {
+        auto it = g_colorCache.find(key);
+        if (it != g_colorCache.end() && now - it->second.tick <= kColorCacheMs)
+            return it->second.value;
+    }
+    char value = Entity::GetNameColorCode(entity);
+    if (!key.empty()) {
+        if (g_colorCache.size() > 256) g_colorCache.clear();
+        g_colorCache[key] = { value, now };
+    }
+    return value;
+}
+
+bool CachedBot(jobject entity, const std::string& key) {
+    if (!AntiBotManager::Enabled())
+        return false;
+    DWORD now = GetTickCount();
+    if (!key.empty()) {
+        auto it = g_botCache.find(key);
+        if (it != g_botCache.end() && now - it->second.tick <= kBotCacheMs)
+            return it->second.value;
+    }
+    bool value = AntiBotManager::IsBot(entity);
+    if (!key.empty()) {
+        if (g_botCache.size() > 256) g_botCache.clear();
+        g_botCache[key] = { value, now };
+    }
+    return value;
 }
 
 SnapshotEntityKind Classify(JNIEnv* env, jobject entity, const RenderSnapshotOptions& options, std::string& className) {
@@ -250,21 +308,42 @@ void FillItem(JNIEnv* env, jobject entity, EntitySnapshot& snap, const RenderSna
 }
 
 void FillCommon(jobject entity, EntitySnapshot& snap, const RenderSnapshotOptions& options) {
+    snap.entityId = Entity::GetEntityId(entity);
     snap.x = Entity::GetPosX(entity);
     snap.y = Entity::GetPosY(entity);
     snap.z = Entity::GetPosZ(entity);
-    snap.lastX = Entity::GetLastTickPosX(entity);
-    snap.lastY = Entity::GetLastTickPosY(entity);
-    snap.lastZ = Entity::GetLastTickPosZ(entity);
-    (void)options;
-    snap.width = Entity::GetWidth(entity);
-    snap.height = Entity::GetHeight(entity);
-    snap.yaw = Entity::GetRotationYaw(entity);
-    snap.pitch = Entity::GetRotationPitch(entity);
-    snap.dead = Entity::IsDead(entity);
-    snap.invisible = Entity::IsInvisible(entity);
-    if (options.playerSkeleton)
-        snap.sneaking = Entity::IsSneaking(entity);
+    snap.lastX = snap.x;
+    snap.lastY = snap.y;
+    snap.lastZ = snap.z;
+
+    bool needsLast = (snap.kind == SnapshotEntityKind::Item && options.itemLastPosition) ||
+        (snap.kind == SnapshotEntityKind::Player &&
+            (options.playerLastPosition || options.playerHealth || options.playerSkeleton || options.playerNames || options.playerFriendTarget || options.playerTeams));
+    bool needsBounds = (snap.kind == SnapshotEntityKind::Item && options.itemBounds) ||
+        (snap.kind == SnapshotEntityKind::Player &&
+            (options.playerBounds || options.playerHealth || options.playerSkeleton || options.playerNames || options.playerFriendTarget || options.playerTeams));
+
+    if (needsLast) {
+        snap.lastX = Entity::GetLastTickPosX(entity);
+        snap.lastY = Entity::GetLastTickPosY(entity);
+        snap.lastZ = Entity::GetLastTickPosZ(entity);
+    }
+    if (needsBounds) {
+        snap.width = Entity::GetWidth(entity);
+        snap.height = Entity::GetHeight(entity);
+    }
+    if (snap.kind == SnapshotEntityKind::Player) {
+        snap.dead = Entity::IsDead(entity);
+        if (options.playerInvisible)
+            snap.invisible = Entity::IsInvisible(entity);
+        if (options.playerSkeleton || options.playerRotation) {
+            snap.yaw = Entity::GetRotationYaw(entity);
+            snap.pitch = Entity::GetRotationPitch(entity);
+        }
+        if (options.playerSkeleton) {
+            snap.sneaking = Entity::IsSneaking(entity);
+        }
+    }
 }
 
 RenderSnapshotOptions AggregateOptions() {
@@ -281,7 +360,6 @@ void RenderEntitySnapshotManager::Build(const RenderFrameContext& context) {
     if (g_frameId == context.frameId)
         return;
     g_frameId = context.frameId;
-    g_entities.clear();
     g_players.clear();
     g_items.clear();
     g_projectiles.clear();
@@ -293,11 +371,12 @@ void RenderEntitySnapshotManager::Build(const RenderFrameContext& context) {
     JNIEnv* env = context.env;
     if (!context.valid || !env || !context.world || !context.localPlayer || !EnsureList(env))
         return;
-    double startMs = RenderPerformance::NowMs();
+    bool perfDebug = RenderPerformance::Enabled();
+    double startMs = perfDebug ? RenderPerformance::NowMs() : 0.0;
 
     jobject list = World::GetLoadedEntityList(context.world);
     if (!list) {
-        RenderPerformance::AddEntitySnapshot(RenderPerformance::NowMs() - startMs, 0, 0, 0, 0);
+        if (perfDebug) RenderPerformance::AddEntitySnapshot(RenderPerformance::NowMs() - startMs, 0, 0, 0, 0);
         return;
     }
 
@@ -305,11 +384,10 @@ void RenderEntitySnapshotManager::Build(const RenderFrameContext& context) {
     ClearJni(env);
     if (count <= 0) {
         env->DeleteLocalRef(list);
-        RenderPerformance::AddEntitySnapshot(RenderPerformance::NowMs() - startMs, 0, 0, 0, 0);
+        if (perfDebug) RenderPerformance::AddEntitySnapshot(RenderPerformance::NowMs() - startMs, 0, 0, 0, 0);
         return;
     }
 
-    g_entities.reserve((size_t)count);
     g_players.reserve((size_t)count);
     g_items.reserve(32);
     g_projectiles.reserve(16);
@@ -318,9 +396,9 @@ void RenderEntitySnapshotManager::Build(const RenderFrameContext& context) {
     char localColor = 0;
     if (g_options.playerTeams) {
         if (TeamsManager::MatchScoreboard())
-            localTeam = Entity::GetTeamName(context.localPlayer);
+            localTeam = CachedTeamName(context.localPlayer, "__local");
         if (TeamsManager::MatchNameColor())
-            localColor = Entity::GetNameColorCode(context.localPlayer);
+            localColor = CachedNameColor(context.localPlayer, "__local");
     }
 
     env->PushLocalFrame(64);
@@ -348,7 +426,7 @@ void RenderEntitySnapshotManager::Build(const RenderFrameContext& context) {
 
         if (snap.kind == SnapshotEntityKind::Player) {
             snap.name = (g_options.playerNames || g_options.playerFriendTarget || g_options.playerTeams) ? Entity::GetName(entity) : "";
-            snap.bot = AntiBotManager::IsBot(entity);
+            snap.bot = CachedBot(entity, snap.name);
             if (g_options.playerFriendTarget) {
                 snap.friendPlayer = FriendsManager::IsFriend(snap.name);
                 snap.markedTarget = TargetManager::IsMarkedTarget(snap.name);
@@ -357,11 +435,11 @@ void RenderEntitySnapshotManager::Build(const RenderFrameContext& context) {
                 if (TeamsManager::TreatFriendsAsTeam() && FriendsManager::IsFriend(snap.name)) {
                     snap.teamPlayer = true;
                 } else if (TeamsManager::MatchScoreboard() && !localTeam.empty()) {
-                    std::string targetTeam = Entity::GetTeamName(entity);
+                    std::string targetTeam = CachedTeamName(entity, snap.name);
                     snap.teamPlayer = !targetTeam.empty() && targetTeam == localTeam;
                 }
                 if (!snap.teamPlayer && (TeamsManager::MatchNameColor() || !TeamsManager::ManualColors().empty())) {
-                    char targetColor = Entity::GetNameColorCode(entity);
+                    char targetColor = CachedNameColor(entity, snap.name);
                     snap.teamPlayer = (TeamsManager::MatchNameColor() && localColor != 0 && localColor == targetColor) ||
                         (targetColor != 0 && TeamsManager::IsManualColor(targetColor));
                 }
@@ -395,15 +473,17 @@ void RenderEntitySnapshotManager::Build(const RenderFrameContext& context) {
             g_projectiles.push_back(snap);
         }
 
-        g_entities.push_back(snap);
         env->DeleteLocalRef(entity);
         if ((i % 48) == 47)
             env->PopLocalFrame(nullptr), env->PushLocalFrame(64);
     }
     env->PopLocalFrame(nullptr);
     env->DeleteLocalRef(list);
-    RenderPerformance::AddEntitySnapshot(RenderPerformance::NowMs() - startMs, (int)g_entities.size(),
-        (int)g_players.size(), (int)g_items.size(), (int)g_projectiles.size());
+    int total = (int)(g_players.size() + g_items.size() + g_projectiles.size());
+    if (perfDebug) {
+        RenderPerformance::AddEntitySnapshot(RenderPerformance::NowMs() - startMs, total,
+            (int)g_players.size(), (int)g_items.size(), (int)g_projectiles.size());
+    }
 }
 
 const std::vector<EntitySnapshot>& RenderEntitySnapshotManager::Entities() { return g_entities; }

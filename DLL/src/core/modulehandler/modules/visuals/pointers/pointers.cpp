@@ -1,7 +1,10 @@
 #include "pointers.h"
 #include "../../../../java/java.h"
+#include "../../../../managers/player_render_cache_manager.h"
 #include "../../../../managers/render_entity_snapshot_manager.h"
 #include "../../../../rendering/render_context.h"
+#include "../../../../rendering/render_text_cache.h"
+#include "../../../../utilities/color_controls.h"
 #include "../../../../utilities/math/math.h"
 #include "imgui.h"
 #include <algorithm>
@@ -28,25 +31,26 @@ static void DrawArrow(ImDrawList* draw, ImVec2 center, float angleRad, float rad
 void Pointers::OnRender(const RenderFrameContext& context) {
     if (!context.valid)
         return;
-    RenderEntitySnapshotManager::Build(context);
+    PlayerRenderCacheOptions cacheOptions{};
+    cacheOptions.needPointerAngles = true;
+    PlayerRenderCacheManager::Build(context, cacheOptions);
     ImGuiIO& io = ImGui::GetIO();
     ImVec2 center(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f);
     ImDrawList* draw = ImGui::GetBackgroundDrawList();
 
-    for (const EntitySnapshot& entity : RenderEntitySnapshotManager::Players()) {
+    for (const PlayerRenderEntry& entity : PlayerRenderCacheManager::Entries()) {
         if (entity.bot || entity.dead)
             continue;
         bool friendly = entity.friendPlayer || entity.teamPlayer;
         if ((m_ignoreFriends && entity.friendPlayer) || (m_ignoreTeams && entity.teamPlayer))
             continue;
-        double dx = entity.x - context.localX;
-        double dz = entity.z - context.localZ;
+        double dx = entity.dx;
+        double dz = entity.dz;
         double distSq = dx * dx + dz * dz;
         double maxDist = (double)m_range;
         if (distSq > maxDist * maxDist)
             continue;
-        float targetYaw = (float)(std::atan2(dz, dx) * 180.0 / 3.14159265358979323846) - 90.0f;
-        float delta = WrapPointerAngle(targetYaw - context.localYaw);
+        float delta = entity.pointerDelta;
         if (m_onlyOutOfFov && std::fabs(delta) <= m_fov * 0.5f)
             continue;
         float angle = Math::DegToRad(delta - 90.0f);
@@ -57,7 +61,7 @@ void Pointers::OnRender(const RenderFrameContext& context) {
             ImVec2 dir(std::cos(angle), std::sin(angle));
             char text[24];
             snprintf(text, sizeof(text), "%.0fm", dist);
-            ImVec2 ts = ImGui::CalcTextSize(text);
+            ImVec2 ts = RenderTextCache::Size(text);
             ImVec2 p(center.x + dir.x * (m_radius + m_size + 5.0f) - ts.x * 0.5f,
                      center.y + dir.y * (m_radius + m_size + 5.0f) - ts.y * 0.5f);
             draw->AddText(ImVec2(p.x + 1, p.y + 1), IM_COL32(0, 0, 0, 180), text);
@@ -73,6 +77,7 @@ void Pointers::ContributeSnapshotOptions(RenderSnapshotOptions& options) const {
     if (!IsEnabled())
         return;
     options.players = true;
+    options.playerDead = true;
     if (m_ignoreFriends) {
         options.playerNames = true;
         options.playerFriendTarget = true;
@@ -81,6 +86,12 @@ void Pointers::ContributeSnapshotOptions(RenderSnapshotOptions& options) const {
         options.playerNames = true;
         options.playerTeams = true;
     }
+}
+
+void Pointers::ContributePlayerRenderCacheOptions(PlayerRenderCacheOptions& options) const {
+    if (!IsEnabled())
+        return;
+    options.needPointerAngles = true;
 }
 
 
@@ -94,16 +105,8 @@ void Pointers::DrawSettings() {
     ImGui::Checkbox("Ignore Friends", &m_ignoreFriends);
     ImGui::Checkbox("Ignore Teams", &m_ignoreTeams);
     ImGui::Separator();
-    ImGui::Text("Enemy Color");
-    ImGui::SliderInt("R##ptr", &m_color[0], 0, 255);
-    ImGui::SliderInt("G##ptr", &m_color[1], 0, 255);
-    ImGui::SliderInt("B##ptr", &m_color[2], 0, 255);
-    ImGui::SliderInt("A##ptr", &m_color[3], 0, 255);
-    ImGui::Text("Friend Color");
-    ImGui::SliderInt("R##ptrf", &m_friendColor[0], 0, 255);
-    ImGui::SliderInt("G##ptrf", &m_friendColor[1], 0, 255);
-    ImGui::SliderInt("B##ptrf", &m_friendColor[2], 0, 255);
-    ImGui::SliderInt("A##ptrf", &m_friendColor[3], 0, 255);
+    ColorControls::ColorControl4("Enemy Color", m_color);
+    ColorControls::ColorControl4("Friend Color", m_friendColor);
 }
 
 nlohmann::json Pointers::SaveSettings() const {

@@ -111,10 +111,13 @@
     <ClCompile Include="src\core\sdk\java\util\List.cpp" />
     <ClCompile Include="src\core\network\netty_packet_hook.cpp" />
     <ClCompile Include="src\core\managers\render_entity_snapshot_manager.cpp" />
+    <ClCompile Include="src\core\managers\player_render_cache_manager.cpp" />
+    <ClCompile Include="src\core\managers\target_snapshot_manager.cpp" />
     <ClCompile Include="src\core\managers\storage_snapshot_manager.cpp" />
     <!-- Rendering -->
     <ClCompile Include="src\core\rendering\uirendering.cpp" />
     <ClCompile Include="src\core\rendering\render_performance.cpp" />
+    <ClCompile Include="src\core\rendering\projection_helper.cpp" />
     <ClCompile Include="src\core\rendering\notification_manager.cpp" />
     <ClCompile Include="src\core\rendering\world_render_batch.cpp" />
     <ClCompile Include="src\core\rendering\intro\intro.cpp" />
@@ -148,6 +151,7 @@
     <ClCompile Include="src\core\modulehandler\modules\visuals\radar\radar.cpp" />
     <ClCompile Include="src\core\modulehandler\modules\visuals\itemesp\itemesp.cpp" />
     <ClCompile Include="src\core\modulehandler\modules\visuals\chestesp\chestesp.cpp" />
+    <ClCompile Include="src\core\modulehandler\modules\visuals\blockesp\blockesp.cpp" />
     <ClCompile Include="src\core\modulehandler\modules\visuals\pointers\pointers.cpp" />
     <ClCompile Include="src\core\modulehandler\modules\visuals\indicators\indicators.cpp" />
     <ClCompile Include="src\core\modulehandler\modules\visuals\trajectories\trajectories.cpp" />
@@ -177,6 +181,7 @@
     <ClInclude Include="src\core\utilities\logger.h" />
     <ClInclude Include="src\core\utilities\keys.h" />
     <ClInclude Include="src\core\utilities\config.h" />
+    <ClInclude Include="src\core\utilities\color_controls.h" />
     <ClInclude Include="src\core\utilities\item_utils.h" />
     <ClInclude Include="src\core\utilities\time.h" />
     <ClInclude Include="src\core\utilities\render\render.h" />
@@ -197,6 +202,8 @@
     <ClInclude Include="src\core\network\netty_packet_hook_class.h" />
     <ClInclude Include="src\core\rendering\uirendering.h" />
     <ClInclude Include="src\core\rendering\render_performance.h" />
+    <ClInclude Include="src\core\rendering\projection_helper.h" />
+    <ClInclude Include="src\core\rendering\render_text_cache.h" />
     <ClInclude Include="src\core\rendering\notification_manager.h" />
     <ClInclude Include="src\core\rendering\intro\intro.h" />
     <ClInclude Include="src\core\rendering\menu\menu.h" />
@@ -206,7 +213,9 @@
     <ClInclude Include="src\core\managers\friends_manager.h" />
     <ClInclude Include="src\core\managers\teams_manager.h" />
     <ClInclude Include="src\core\managers\target_manager.h" />
+    <ClInclude Include="src\core\managers\target_snapshot_manager.h" />
     <ClInclude Include="src\core\managers\antibot_manager.h" />
+    <ClInclude Include="src\core\managers\player_render_cache_manager.h" />
     <ClInclude Include="src\core\modulehandler\modules\movement\sprint\sprint.h" />
     <ClInclude Include="src\core\modulehandler\modules\combat\velocity\velocity.h" />
     <ClInclude Include="src\core\modulehandler\modules\combat\aimassist\aimassist.h" />
@@ -222,6 +231,7 @@
     <ClInclude Include="src\core\modulehandler\modules\visuals\radar\radar.h" />
     <ClInclude Include="src\core\modulehandler\modules\visuals\itemesp\itemesp.h" />
     <ClInclude Include="src\core\modulehandler\modules\visuals\chestesp\chestesp.h" />
+    <ClInclude Include="src\core\modulehandler\modules\visuals\blockesp\blockesp.h" />
     <ClInclude Include="src\core\modulehandler\modules\visuals\pointers\pointers.h" />
     <ClInclude Include="src\core\modulehandler\modules\visuals\indicators\indicators.h" />
     <ClInclude Include="src\core\modulehandler\modules\visuals\trajectories\trajectories.h" />

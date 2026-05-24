@@ -8,6 +8,7 @@ public:
     void OnRender() override;
     void OnRender(const RenderFrameContext& context) override;
     void ContributeSnapshotOptions(RenderSnapshotOptions& options) const override;
+    void ContributePlayerRenderCacheOptions(PlayerRenderCacheOptions& options) const override;
     void DrawSettings() override;
     nlohmann::json SaveSettings() const override;
     void LoadSettings(const nlohmann::json& settings) override;

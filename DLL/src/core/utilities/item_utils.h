@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cctype>
 #include <string>
+#include <array>
+#include <Windows.h>
 
 class ItemUtils {
 public:
@@ -179,4 +181,65 @@ public:
         }
         return -1;
     }
+};
+
+struct HotbarSlotInfo {
+    std::string displayName;
+    std::string lowerName;
+    bool sword = false;
+    bool axe = false;
+    bool pickaxe = false;
+    bool shovel = false;
+    bool bow = false;
+    bool pearl = false;
+};
+
+class HotbarCache {
+public:
+    static void Refresh(bool force = false) {
+        DWORD now = GetTickCount();
+        int slot = ItemUtils::GetCurrentSlot();
+        if (!force && s_valid && slot == s_currentSlot && now - s_lastRefresh < 250)
+            return;
+
+        s_currentSlot = slot;
+        s_lastRefresh = now;
+        s_valid = true;
+        for (int i = 0; i < 9; ++i) {
+            HotbarSlotInfo info{};
+            info.displayName = ItemUtils::GetHotbarItemName(i);
+            info.lowerName = info.displayName;
+            std::transform(info.lowerName.begin(), info.lowerName.end(), info.lowerName.begin(),
+                [](unsigned char c) { return (char)std::tolower(c); });
+            info.pickaxe = info.lowerName.find("pickaxe") != std::string::npos;
+            info.axe = !info.pickaxe && info.lowerName.find("axe") != std::string::npos;
+            info.shovel = info.lowerName.find("shovel") != std::string::npos || info.lowerName.find("spade") != std::string::npos;
+            info.sword = info.lowerName.find("sword") != std::string::npos;
+            info.bow = info.lowerName.find("bow") != std::string::npos;
+            info.pearl = info.lowerName.find("ender pearl") != std::string::npos || info.lowerName.find("pearl") != std::string::npos;
+            s_slots[(size_t)i] = info;
+        }
+    }
+
+    static int CurrentSlot() {
+        Refresh(false);
+        return s_currentSlot;
+    }
+
+    static const HotbarSlotInfo& Slot(int slot) {
+        Refresh(false);
+        if (slot < 0 || slot > 8)
+            slot = 0;
+        return s_slots[(size_t)slot];
+    }
+
+    static std::string ItemName(int slot) {
+        return Slot(slot).displayName;
+    }
+
+private:
+    inline static std::array<HotbarSlotInfo, 9> s_slots{};
+    inline static DWORD s_lastRefresh = 0;
+    inline static int s_currentSlot = 0;
+    inline static bool s_valid = false;
 };

@@ -1,6 +1,7 @@
 #include "radar.h"
 #include "../../../../java/java.h"
 #include "../../../../managers/antibot_manager.h"
+#include "../../../../managers/player_render_cache_manager.h"
 #include "../../../../managers/render_entity_snapshot_manager.h"
 #include "../../../../rendering/render_context.h"
 #include "../../../../sdk/strayCache.h"
@@ -89,7 +90,9 @@ void Radar::OnRender(const RenderFrameContext& context) {
 
     if (!context.valid)
         return;
-    RenderEntitySnapshotManager::Build(context);
+    PlayerRenderCacheOptions cacheOptions{};
+    cacheOptions.needRadarCoords = true;
+    PlayerRenderCacheManager::Build(context, cacheOptions);
     float yawRad = RadarDegToRad(m_rotate ? context.localYaw : 0.0f);
     double rightX = std::cos(yawRad);
     double rightZ = std::sin(yawRad);
@@ -97,13 +100,15 @@ void Radar::OnRender(const RenderFrameContext& context) {
     double forwardZ = std::cos(yawRad);
     float scale = (m_size * 0.42f) / (m_range > 1.0f ? m_range : 1.0f);
 
-    for (const EntitySnapshot& entity : RenderEntitySnapshotManager::Players()) {
+    double rangeSq = (double)m_range * (double)m_range;
+    for (const PlayerRenderEntry& entity : PlayerRenderCacheManager::Entries()) {
         if (entity.bot || entity.dead)
             continue;
-        double dx = entity.x - context.localX;
-        double dz = entity.z - context.localZ;
-        double dist = std::sqrt(dx * dx + dz * dz);
-        if (dist > (double)m_range) {
+        double dx = entity.dx;
+        double dz = entity.dz;
+        double distSq = dx * dx + dz * dz;
+        double dist = distSq > 0.0001 ? std::sqrt(distSq) : 0.0;
+        if (distSq > rangeSq) {
             double factor = (double)m_range / (dist > 0.001 ? dist : 1.0);
             dx *= factor;
             dz *= factor;
@@ -129,6 +134,13 @@ void Radar::ContributeSnapshotOptions(RenderSnapshotOptions& options) const {
     if (!IsEnabled())
         return;
     options.players = true;
+    options.playerDead = true;
+}
+
+void Radar::ContributePlayerRenderCacheOptions(PlayerRenderCacheOptions& options) const {
+    if (!IsEnabled())
+        return;
+    options.needRadarCoords = true;
 }
 
 

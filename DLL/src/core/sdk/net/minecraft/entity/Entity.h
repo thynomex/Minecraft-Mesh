@@ -16,6 +16,7 @@ public:
     static double GetMotionY(jobject entity);
     static double GetMotionZ(jobject entity);
     static int GetTicksExisted(jobject entity);
+    static int GetEntityId(jobject entity);
     static std::string GetUniqueId(jobject entity);
     
     static float GetRotationYaw(jobject entity);

@@ -1,7 +1,10 @@
 #include "itemesp.h"
 #include "../../../../managers/render_entity_snapshot_manager.h"
+#include "../../../../rendering/projection_helper.h"
 #include "../../../../rendering/render_context.h"
+#include "../../../../rendering/render_text_cache.h"
 #include "../../../../rendering/world_render_batch.h"
+#include "../../../../utilities/color_controls.h"
 #include "../../../../utilities/math/math.h"
 #include "imgui.h"
 #include <Windows.h>
@@ -110,7 +113,7 @@ static void DrawProjected2D(const ItemBounds& b, ImU32 color, float thickness, b
     }
 }
 
-void ItemESP::OnWorldRender(const RenderFrameContext& context) {
+void ItemESP::OnWorldRender(const RenderFrameContext& context, WorldRenderBatch& batch) {
     g_itemOverlays.clear();
     g_itemOverlayTick = 0;
     if (!context.valid || (!m_plateMode && !m_show2DBox && !m_show3DBox && !m_showLabel))
@@ -121,17 +124,6 @@ void ItemESP::OnWorldRender(const RenderFrameContext& context) {
     if (items.empty())
         return;
 
-    ItemProjection p{};
-    std::copy(context.model, context.model + 16, p.model);
-    std::copy(context.projection, context.projection + 16, p.projection);
-    std::copy(context.viewport, context.viewport + 4, p.viewport);
-    p.originX = context.originX;
-    p.originY = context.originY;
-    p.originZ = context.originZ;
-    p.valid = true;
-
-    WorldRenderBatch batch;
-    batch.Begin(context.model, context.projection);
     g_itemOverlays.reserve(items.size());
     double maxDistSq = (double)m_range * (double)m_range;
 
@@ -158,13 +150,26 @@ void ItemESP::OnWorldRender(const RenderFrameContext& context) {
             b.label = item.itemName;
             if (m_showCount && item.stackSize > 1)
                 b.label += " [" + std::to_string(item.stackSize) + "]";
-            if (ProjectBox(p, rx, ry, rz, width, height, b))
+            RenderProjectedBounds projected{};
+            if (ProjectionHelper::ProjectEntityBounds(context, rx, ry, rz, width, height, projected)) {
+                b.min = projected.min;
+                b.max = projected.max;
+                for (int i = 0; i < 8; ++i)
+                    b.corners[i] = projected.corners[i];
+                ProjectionHelper::ProjectPoint(context, rx, ry + height * 0.5, rz, b.center);
                 g_itemOverlays.push_back(b);
+            }
         }
     }
 
-    batch.Flush();
     g_itemOverlayTick = GetTickCount();
+}
+
+void ItemESP::OnWorldRender(const RenderFrameContext& context) {
+    WorldRenderBatch localBatch;
+    localBatch.Begin(context.model, context.projection);
+    OnWorldRender(context, localBatch);
+    localBatch.Flush();
 }
 
 void ItemESP::OnWorldRender() {
@@ -176,6 +181,8 @@ void ItemESP::ContributeSnapshotOptions(RenderSnapshotOptions& options) const {
     if (!m_plateMode && !m_show2DBox && !m_show3DBox && !m_showLabel)
         return;
     options.items = true;
+    options.itemLastPosition = true;
+    options.itemBounds = true;
     options.itemLabels = options.itemLabels || m_plateMode || m_showLabel;
     options.itemCounts = options.itemCounts || ((m_plateMode || m_showLabel) && m_showCount);
 }
@@ -191,7 +198,7 @@ void ItemESP::OnRender() {
     for (const ItemBounds& b : g_itemOverlays) {
         if (m_plateMode) {
             ImDrawList* draw = ImGui::GetBackgroundDrawList();
-            ImVec2 labelSize = ImGui::CalcTextSize(b.label.c_str());
+            ImVec2 labelSize = RenderTextCache::Size(b.label.c_str());
             float w = (std::max)(26.0f, labelSize.x + 10.0f);
             float h = 18.0f;
             ImVec2 plateMin(b.center.x - w * 0.5f, b.center.y - h * 0.5f);
@@ -202,7 +209,7 @@ void ItemESP::OnRender() {
         if (m_show2DBox)
             DrawProjected2D(b, color, m_thickness, m_cornerMode);
         if (m_showLabel) {
-            ImVec2 text = ImGui::CalcTextSize(b.label.c_str());
+            ImVec2 text = RenderTextCache::Size(b.label.c_str());
             ImVec2 p = m_plateMode
                 ? ImVec2(b.center.x - text.x * 0.5f, b.center.y - text.y * 0.5f)
                 : ImVec2(b.min.x + (b.max.x - b.min.x - text.x) * 0.5f, b.min.y - text.y - 3.0f);
@@ -222,10 +229,7 @@ void ItemESP::DrawSettings() {
     ImGui::Checkbox("Show Count", &m_showCount);
     ImGui::Checkbox("Highlight All", &m_highlightAll);
     ImGui::SliderFloat("Thickness", &m_thickness, 0.5f, 4.0f, "%.1f");
-    ImGui::SliderInt("R", &m_color[0], 0, 255);
-    ImGui::SliderInt("G", &m_color[1], 0, 255);
-    ImGui::SliderInt("B", &m_color[2], 0, 255);
-    ImGui::SliderInt("A", &m_color[3], 0, 255);
+    ColorControls::ColorControl4("Color", m_color);
 }
 
 nlohmann::json ItemESP::SaveSettings() const {

@@ -21,6 +21,8 @@ class WorldRenderBatch {
 public:
     void Begin(const double model[16], const double projection[16]);
     void AddLine(WorldVec3 a, WorldVec3 b, WorldColor color, float thickness);
+    void AddDepthLine(WorldVec3 a, WorldVec3 b, WorldColor color, float thickness);
+    void AddTracer(double x, double y, double z, WorldColor color, float thickness);
     void AddBox(double x, double y, double z, double w, double h, double d, WorldColor color, float thickness, bool cornerMode);
     void AddFilledBox(double x, double y, double z, double w, double h, double d, WorldColor color);
     void AddLineStrip(const std::vector<WorldVec3>& points, WorldColor color, float thickness);
@@ -33,6 +35,7 @@ private:
         WorldVec3 b;
         WorldColor color;
         float thickness;
+        bool depthTest;
     };
     struct QuadBox {
         double x, y, z, w, h, d;

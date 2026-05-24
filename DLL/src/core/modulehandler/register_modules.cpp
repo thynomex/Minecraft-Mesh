@@ -20,6 +20,7 @@
 #include "modules/visuals/nametags/nametags.h"
 #include "modules/visuals/itemesp/itemesp.h"
 #include "modules/visuals/chestesp/chestesp.h"
+#include "modules/visuals/blockesp/blockesp.h"
 #include "modules/visuals/pointers/pointers.h"
 #include "modules/visuals/indicators/indicators.h"
 #include "modules/visuals/trajectories/trajectories.h"
@@ -47,6 +48,7 @@ void RegisterModules() {
     ModuleManager::RegisterModule(std::make_shared<Radar>());
     ModuleManager::RegisterModule(std::make_shared<ItemESP>());
     ModuleManager::RegisterModule(std::make_shared<ChestESP>());
+    ModuleManager::RegisterModule(std::make_shared<BlockESP>());
     ModuleManager::RegisterModule(std::make_shared<Pointers>());
     ModuleManager::RegisterModule(std::make_shared<Indicators>());
     ModuleManager::RegisterModule(std::make_shared<Trajectories>());

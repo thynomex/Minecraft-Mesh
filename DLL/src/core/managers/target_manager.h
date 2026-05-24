@@ -1,4 +1,5 @@
 #pragma once
+#include "target_snapshot_manager.h"
 #include "teams_manager.h"
 #include "antibot_manager.h"
 #include "../java/java.h"
@@ -9,15 +10,6 @@
 #include "../sdk/net/minecraft/world/World.h"
 #include <cmath>
 #include <string>
-
-struct TargetQuery {
-    float range = 4.5f;
-    float fov = 90.0f;
-    bool ignoreFriends = true;
-    bool ignoreTeams = true;
-    bool ignoreInvisible = true;
-    int sortMode = 0; // 0 angle, 1 distance, 2 health
-};
 
 class TargetManager {
 public:
@@ -64,79 +56,9 @@ public:
     }
 
     static jobject FindTarget(const TargetQuery& query) {
-        JNIEnv* env = Java::GetEnv();
-        if (!env || !StrayCache::entityPlayerClass) return nullptr;
-
-        jobject world = Minecraft::GetTheWorld();
-        jobject localPlayer = Minecraft::GetThePlayer();
-        if (!world || !localPlayer) {
-            if (world) env->DeleteLocalRef(world);
-            if (localPlayer) env->DeleteLocalRef(localPlayer);
+        TargetCandidate candidate{};
+        if (!TargetSnapshotManager::FindBest(query, candidate))
             return nullptr;
-        }
-
-        jobject list = World::GetLoadedEntityList(world);
-        if (!list) {
-            env->DeleteLocalRef(localPlayer);
-            env->DeleteLocalRef(world);
-            return nullptr;
-        }
-
-        jclass listClass = env->FindClass("java/util/List");
-        jmethodID sizeMethod = listClass ? env->GetMethodID(listClass, "size", "()I") : nullptr;
-        jmethodID getMethod = listClass ? env->GetMethodID(listClass, "get", "(I)Ljava/lang/Object;") : nullptr;
-        if (!sizeMethod || !getMethod) {
-            if (env->ExceptionCheck()) env->ExceptionClear();
-            if (listClass) env->DeleteLocalRef(listClass);
-            env->DeleteLocalRef(list);
-            env->DeleteLocalRef(localPlayer);
-            env->DeleteLocalRef(world);
-            return nullptr;
-        }
-
-        jobject best = nullptr;
-        double bestScore = 1e9;
-        jint count = env->CallIntMethod(list, sizeMethod);
-        for (jint i = 0; i < count; ++i) {
-            jobject entity = env->CallObjectMethod(list, getMethod, i);
-            if (!entity) continue;
-
-            bool valid = !env->IsSameObject(entity, localPlayer) &&
-                env->IsInstanceOf(entity, StrayCache::entityPlayerClass) &&
-                !Entity::IsDead(entity);
-            if (valid && query.ignoreInvisible && Entity::IsInvisible(entity))
-                valid = false;
-            if (valid && AntiBotManager::IsBot(entity))
-                valid = false;
-            if (valid && query.ignoreTeams && TeamsManager::IsFriendly(localPlayer, entity))
-                valid = false;
-            if (valid && query.ignoreFriends && FriendsManager::IsFriend(Entity::GetName(entity)))
-                valid = false;
-
-            double dist = valid ? Entity::GetDistanceTo(localPlayer, Entity::GetPosX(entity), Entity::GetPosY(entity), Entity::GetPosZ(entity)) : 0.0;
-            float angle = valid ? AimAngle(localPlayer, entity) : 0.0f;
-            if (valid && (dist > query.range || angle > query.fov * 0.5f))
-                valid = false;
-
-            if (valid) {
-                double score = angle;
-                if (query.sortMode == 1) score = dist;
-                if (query.sortMode == 2) score = EntityLivingBase::GetHealth(entity);
-                if (score < bestScore) {
-                    if (best) env->DeleteLocalRef(best);
-                    best = entity;
-                    entity = nullptr;
-                    bestScore = score;
-                }
-            }
-
-            if (entity) env->DeleteLocalRef(entity);
-        }
-
-        if (listClass) env->DeleteLocalRef(listClass);
-        env->DeleteLocalRef(list);
-        env->DeleteLocalRef(localPlayer);
-        env->DeleteLocalRef(world);
-        return best;
+        return TargetSnapshotManager::ResolveEntity(candidate);
     }
 };

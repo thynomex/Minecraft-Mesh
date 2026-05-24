@@ -9,7 +9,9 @@ public:
     void OnWorldRender() override;
     void OnRender(const RenderFrameContext& context) override;
     void OnWorldRender(const RenderFrameContext& context) override;
+    void OnWorldRender(const RenderFrameContext& context, WorldRenderBatch& batch) override;
     void ContributeSnapshotOptions(RenderSnapshotOptions& options) const override;
+    void ContributePlayerRenderCacheOptions(PlayerRenderCacheOptions& options) const override;
     void DrawSettings() override;
     nlohmann::json SaveSettings() const override;
     void LoadSettings(const nlohmann::json& settings) override;
@@ -27,9 +29,4 @@ public:
     float m_skeletonThickness = 1.7f;
     int m_colorR = 0, m_colorG = 200, m_colorB = 255;
     
-private:
-    void DrawBoxESP(double x, double y, double z, float width, float height);
-    void Draw3DBoxESP(double x, double y, double z, float width, float height);
-    void DrawHealthBar(double x, double y, double z, float width, float height, float health, float maxHealth);
-    void DrawSkeletonESP(double x, double y, double z, float width, float height, float yaw);
 };

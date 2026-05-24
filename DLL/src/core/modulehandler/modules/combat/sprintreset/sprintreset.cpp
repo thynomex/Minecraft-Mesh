@@ -25,9 +25,8 @@ void SprintReset::OnUpdate() {
     }
     m_lastClick = click;
     if (m_weaponOnly) {
-        std::string held = ItemUtils::GetHotbarItemName(ItemUtils::GetCurrentSlot());
-        std::transform(held.begin(), held.end(), held.begin(), [](unsigned char c) { return (char)std::tolower(c); });
-        if (held.find("sword") == std::string::npos && held.find("axe") == std::string::npos) return;
+        const HotbarSlotInfo& held = HotbarCache::Slot(HotbarCache::CurrentSlot());
+        if (!held.sword && !held.axe) return;
     }
     Sleep((DWORD)m_delayMs);
     if (m_mode == 0 || m_mode == 2) Key('W', false);

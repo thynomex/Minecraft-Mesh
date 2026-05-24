@@ -1,11 +1,14 @@
 #include "chestesp.h"
 #include "../../../../java/java.h"
 #include "../../../../managers/storage_snapshot_manager.h"
+#include "../../../../rendering/projection_helper.h"
 #include "../../../../rendering/render_context.h"
+#include "../../../../rendering/render_text_cache.h"
 #include "../../../../rendering/world_render_batch.h"
 #include "../../../../sdk/net/minecraft/client/Minecraft.h"
 #include "../../../../sdk/net/minecraft/entity/Entity.h"
 #include "../../../../sdk/net/minecraft/world/World.h"
+#include "../../../../utilities/color_controls.h"
 #include "../../../../utilities/item_utils.h"
 #include "../../../../utilities/math/math.h"
 #include "imgui.h"
@@ -85,7 +88,7 @@ static void Draw2D(const ChestOverlay& b, ImU32 color, float thickness, bool cor
     d->AddLine(b.max, ImVec2(b.max.x,b.max.y - h), color, thickness);
 }
 
-void ChestESP::OnWorldRender(const RenderFrameContext& context) {
+void ChestESP::OnWorldRender(const RenderFrameContext& context, WorldRenderBatch& batch) {
     g_chestOverlays.clear();
     g_chestOverlayTick = 0;
     if (!context.valid || (!m_show2DBox && !m_show3DBox && !m_showLabel))
@@ -96,14 +99,8 @@ void ChestESP::OnWorldRender(const RenderFrameContext& context) {
     if (storages.empty())
         return;
 
-    ChestProjection p{};
-    std::copy(context.model, context.model + 16, p.model);
-    std::copy(context.projection, context.projection + 16, p.projection);
-    std::copy(context.viewport, context.viewport + 4, p.viewport);
-    p.valid = p.viewport[2] > 0 && p.viewport[3] > 0;
+    bool projectionValid = context.viewport[2] > 0 && context.viewport[3] > 0;
 
-    WorldRenderBatch batch;
-    batch.Begin(context.model, context.projection);
     double maxDistSq = (double)m_range * (double)m_range;
     g_chestOverlays.reserve(storages.size());
 
@@ -130,26 +127,26 @@ void ChestESP::OnWorldRender(const RenderFrameContext& context) {
                 batch.AddFilledBox(rx, ry, rz, (double)target.w, (double)target.h, (double)target.d, fill);
             batch.AddBox(rx, ry, rz, (double)target.w, (double)target.h, (double)target.d, line, m_thickness, false);
         }
-        if (p.valid && (m_show2DBox || m_showLabel)) {
+        if (projectionValid && (m_show2DBox || m_showLabel)) {
             ChestOverlay overlay{};
             overlay.label = target.label;
-            if (ProjectBlock(p, rx, ry, rz, overlay)) {
-                if (target.w > 1 || target.d > 1) {
-                    ChestOverlay merged{};
-                    if (ProjectBlock(p, rx + target.w - 1, ry, rz + target.d - 1, merged)) {
-                        overlay.min.x = (std::min)(overlay.min.x, merged.min.x);
-                        overlay.min.y = (std::min)(overlay.min.y, merged.min.y);
-                        overlay.max.x = (std::max)(overlay.max.x, merged.max.x);
-                        overlay.max.y = (std::max)(overlay.max.y, merged.max.y);
-                    }
-                }
+            RenderProjectedBounds projected{};
+            if (ProjectionHelper::ProjectBlockBounds(context, rx, ry, rz, (double)target.w, (double)target.h, (double)target.d, projected)) {
+                overlay.min = projected.min;
+                overlay.max = projected.max;
                 g_chestOverlays.push_back(overlay);
             }
         }
     }
 
-    batch.Flush();
     g_chestOverlayTick = GetTickCount();
+}
+
+void ChestESP::OnWorldRender(const RenderFrameContext& context) {
+    WorldRenderBatch localBatch;
+    localBatch.Begin(context.model, context.projection);
+    OnWorldRender(context, localBatch);
+    localBatch.Flush();
 }
 
 void ChestESP::OnWorldRender() {
@@ -167,7 +164,7 @@ void ChestESP::OnRender() {
         if (m_show2DBox)
             Draw2D(b, color, m_thickness, m_cornerMode);
         if (m_showLabel) {
-            ImVec2 text = ImGui::CalcTextSize(b.label.c_str());
+            ImVec2 text = RenderTextCache::Size(b.label.c_str());
             ImVec2 p(b.min.x + (b.max.x - b.min.x - text.x) * 0.5f, b.min.y - text.y - 3.0f);
             ImGui::GetBackgroundDrawList()->AddText(ImVec2(p.x + 1, p.y + 1), IM_COL32(0, 0, 0, 180), b.label.c_str());
             ImGui::GetBackgroundDrawList()->AddText(p, IM_COL32(255, 230, 185, 240), b.label.c_str());
@@ -184,10 +181,7 @@ void ChestESP::DrawSettings() {
     ImGui::Checkbox("Chests", &m_chests);
     ImGui::Checkbox("Ender Chests", &m_enderChests);
     ImGui::SliderFloat("Thickness", &m_thickness, 0.5f, 4.0f, "%.1f");
-    ImGui::SliderInt("R", &m_color[0], 0, 255);
-    ImGui::SliderInt("G", &m_color[1], 0, 255);
-    ImGui::SliderInt("B", &m_color[2], 0, 255);
-    ImGui::SliderInt("A", &m_color[3], 0, 255);
+    ColorControls::ColorControl4("Color", m_color);
 }
 
 nlohmann::json ChestESP::SaveSettings() const {

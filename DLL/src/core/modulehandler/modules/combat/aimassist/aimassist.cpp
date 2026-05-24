@@ -19,9 +19,8 @@ static float Wrap(float angle) {
 void AimAssist::OnUpdate() {
     if (m_mousePressed && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) return;
     if (m_weaponOnly) {
-        std::string held = ItemUtils::GetHotbarItemName(ItemUtils::GetCurrentSlot());
-        std::transform(held.begin(), held.end(), held.begin(), [](unsigned char c) { return (char)std::tolower(c); });
-        if (held.find("sword") == std::string::npos && held.find("axe") == std::string::npos) return;
+        const HotbarSlotInfo& held = HotbarCache::Slot(HotbarCache::CurrentSlot());
+        if (!held.sword && !held.axe) return;
     }
 
     TargetQuery q;

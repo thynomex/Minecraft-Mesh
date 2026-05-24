@@ -2,9 +2,13 @@
 #include "../../../../java/java.h"
 #include "../../../../managers/antibot_manager.h"
 #include "../../../../managers/friends_manager.h"
+#include "../../../../managers/player_render_cache_manager.h"
 #include "../../../../managers/render_entity_snapshot_manager.h"
 #include "../../../../managers/target_manager.h"
 #include "../../../../rendering/render_context.h"
+#include "../../../../rendering/projection_helper.h"
+#include "../../../../rendering/render_text_cache.h"
+#include "../../../../rendering/world_render_batch.h"
 #include "../../../../sdk/strayCache.h"
 #include "../../../../sdk/net/minecraft/client/Minecraft.h"
 #include "../../../../sdk/net/minecraft/entity/Entity.h"
@@ -39,6 +43,8 @@ struct CachedNametagOverlay {
     bool showHealth;
     bool friendState;
     bool markedTarget;
+    ImVec2 textSize;
+    float cachedFontSize;
 };
 
 static std::vector<CachedNametagOverlay> g_nametagOverlayCache;
@@ -95,43 +101,29 @@ static bool ProjectNametagAnchor(const RenderProjection& projection,
     return ProjectRenderPoint(projection, x, y + height + yOffset, z, out);
 }
 
-void Nametags::OnWorldRender(const RenderFrameContext& context) {
+void Nametags::OnWorldRender(const RenderFrameContext& context, WorldRenderBatch&) {
     g_nametagOverlayCache.clear();
     g_nametagOverlayCacheTick = 0;
     if (!context.valid)
         return;
 
-    RenderEntitySnapshotManager::Build(context);
-    const auto& players = RenderEntitySnapshotManager::Players();
+    PlayerRenderCacheOptions cacheOptions{};
+    cacheOptions.needHealth = m_showHealth;
+    PlayerRenderCacheManager::Build(context, cacheOptions);
+    const auto& players = PlayerRenderCacheManager::Entries();
     if (players.empty())
         return;
-
-    RenderProjection renderProjection{};
-    std::copy(context.model, context.model + 16, renderProjection.model);
-    std::copy(context.projection, context.projection + 16, renderProjection.projection);
-    std::copy(context.viewport, context.viewport + 4, renderProjection.viewport);
-    renderProjection.originX = context.originX;
-    renderProjection.originY = context.originY;
-    renderProjection.originZ = context.originZ;
-    renderProjection.valid = true;
     g_nametagOverlayCache.reserve(players.size());
 
-    for (const EntitySnapshot& entity : players) {
+    for (const PlayerRenderEntry& entity : players) {
         if (entity.bot || entity.dead)
             continue;
-        double dx = entity.x - context.localX;
-        double dy = entity.y - context.localY;
-        double dz = entity.z - context.localZ;
-        double distSq = dx * dx + dy * dy + dz * dz;
+        double distSq = entity.distanceSq;
         if (m_maxDistance > 0.0f && distSq > (double)m_maxDistance * (double)m_maxDistance)
             continue;
 
-        double renderX = Interpolate(entity.lastX, entity.x, context.partialTicks) - context.originX;
-        double renderY = Interpolate(entity.lastY, entity.y, context.partialTicks) - context.originY;
-        double renderZ = Interpolate(entity.lastZ, entity.z, context.partialTicks) - context.originZ;
         ImVec2 screen;
-        float height = entity.height <= 0.01f ? 1.8f : entity.height;
-        if (!ProjectNametagAnchor(renderProjection, renderX, renderY, renderZ, height, m_yOffset, screen))
+        if (!ProjectionHelper::ProjectPoint(context, entity.renderX, entity.renderY + entity.height + m_yOffset, entity.renderZ, screen))
             continue;
 
         const char* friendPrefix = entity.friendPlayer ? "[F] " : "";
@@ -157,6 +149,8 @@ void Nametags::OnWorldRender(const RenderFrameContext& context) {
         cached.showHealth = m_showHealth;
         cached.friendState = entity.friendPlayer;
         cached.markedTarget = entity.markedTarget;
+        cached.textSize = ImVec2(0.0f, 0.0f);
+        cached.cachedFontSize = 0.0f;
         g_nametagOverlayCache.push_back(cached);
     }
 
@@ -174,13 +168,27 @@ static ImU32 HealthTextColor(float health, float maxHealth) {
 void Nametags::OnWorldRender() {
 }
 
+void Nametags::OnWorldRender(const RenderFrameContext& context) {
+    WorldRenderBatch localBatch;
+    OnWorldRender(context, localBatch);
+}
+
 void Nametags::ContributeSnapshotOptions(RenderSnapshotOptions& options) const {
     if (!IsEnabled())
         return;
     options.players = true;
+    options.playerLastPosition = true;
+    options.playerBounds = true;
+    options.playerDead = true;
     options.playerNames = true;
     options.playerFriendTarget = true;
     options.playerHealth = options.playerHealth || m_showHealth;
+}
+
+void Nametags::ContributePlayerRenderCacheOptions(PlayerRenderCacheOptions& options) const {
+    if (!IsEnabled())
+        return;
+    options.needHealth = options.needHealth || m_showHealth;
 }
 
 
@@ -192,9 +200,13 @@ void Nametags::OnRender(const RenderFrameContext&) {
         float fontSize = ImGui::GetFontSize() * ClampFloat(m_scale, 0.7f, 1.8f);
         float fontScale = fontSize / ImGui::GetFontSize();
 
-        for (const CachedNametagOverlay& cached : g_nametagOverlayCache) {
+        for (CachedNametagOverlay& cached : g_nametagOverlayCache) {
             const char* label = cached.label;
-            ImVec2 baseSize = ImGui::CalcTextSize(label);
+            if (cached.cachedFontSize != fontSize || cached.textSize.x <= 0.0f) {
+                cached.textSize = RenderTextCache::Size(label, fontSize);
+                cached.cachedFontSize = fontSize;
+            }
+            ImVec2 baseSize = cached.textSize;
             ImVec2 textSize(baseSize.x * fontScale, baseSize.y * fontScale);
             ImVec2 pos(cached.screen.x - textSize.x * 0.5f, cached.screen.y - textSize.y);
             if (m_background) {

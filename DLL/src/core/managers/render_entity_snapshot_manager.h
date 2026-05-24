@@ -18,6 +18,7 @@ struct EntitySnapshot {
     std::string name;
     std::string itemName;
     const char* projectileLabel = "";
+    int entityId = 0;
     int stackSize = 1;
 
     double x = 0.0;
@@ -60,6 +61,11 @@ struct RenderSnapshotOptions {
     bool items = false;
     bool projectiles = false;
 
+    bool playerLastPosition = false;
+    bool playerBounds = false;
+    bool playerRotation = false;
+    bool playerDead = false;
+    bool playerInvisible = false;
     bool playerNames = false;
     bool playerHealth = false;
     bool playerSkeleton = false;
@@ -67,6 +73,8 @@ struct RenderSnapshotOptions {
     bool playerTeams = false;
     bool itemLabels = false;
     bool itemCounts = false;
+    bool itemLastPosition = false;
+    bool itemBounds = false;
     bool projectileMotion = false;
 };
 
