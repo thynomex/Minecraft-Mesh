@@ -1,3 +1,5 @@
+
+
 # Visual Studio state
 .vs/
 *.vcxproj.user
@@ -37,3 +39,6 @@ x64/
 *.cache
 Thumbs.db
 desktop.ini
+
+# Local reference source
+Source code to learn from/

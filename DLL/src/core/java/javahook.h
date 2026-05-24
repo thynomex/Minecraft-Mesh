@@ -4,6 +4,7 @@
 class JavaHook {
 public:
     static void Init(HWND hwnd);
+    static void EnsureInstalled(HWND hwnd);
     static void Shutdown();
     
     static WNDPROC GetOriginalWndProc();

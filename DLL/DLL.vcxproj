@@ -70,6 +70,9 @@
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <ClCompile>
       <WarningLevel>Level3</WarningLevel>
+      <Optimization>MaxSpeed</Optimization>
+      <FavorSizeOrSpeed>Speed</FavorSizeOrSpeed>
+      <InlineFunctionExpansion>AnySuitable</InlineFunctionExpansion>
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <SDLCheck>true</SDLCheck>
@@ -82,6 +85,7 @@
       <SubSystem>Windows</SubSystem>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
+      <LinkTimeCodeGeneration>UseLinkTimeCodeGeneration</LinkTimeCodeGeneration>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalDependencies>opengl32.lib;C:\Program Files\Eclipse Adoptium\jdk-8.0.482.8-hotspot\lib\jvm.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
@@ -105,8 +109,14 @@
     <ClCompile Include="src\core\sdk\net\minecraft\util\Vec3.cpp" />
     <ClCompile Include="src\core\sdk\java\lang\String.cpp" />
     <ClCompile Include="src\core\sdk\java\util\List.cpp" />
+    <ClCompile Include="src\core\network\netty_packet_hook.cpp" />
+    <ClCompile Include="src\core\managers\render_entity_snapshot_manager.cpp" />
+    <ClCompile Include="src\core\managers\storage_snapshot_manager.cpp" />
     <!-- Rendering -->
     <ClCompile Include="src\core\rendering\uirendering.cpp" />
+    <ClCompile Include="src\core\rendering\render_performance.cpp" />
+    <ClCompile Include="src\core\rendering\notification_manager.cpp" />
+    <ClCompile Include="src\core\rendering\world_render_batch.cpp" />
     <ClCompile Include="src\core\rendering\intro\intro.cpp" />
     <ClCompile Include="src\core\utilities\render\render.cpp" />
     <ClCompile Include="src\core\utilities\math\math.cpp" />
@@ -118,13 +128,29 @@
     <ClCompile Include="src\core\modulehandler\register_modules.cpp" />
     <!-- Modules -->
     <ClCompile Include="src\core\modulehandler\modules\movement\sprint\sprint.cpp" />
+    <ClCompile Include="src\core\modulehandler\modules\movement\fastplace\fastplace.cpp" />
+    <ClCompile Include="src\core\modulehandler\modules\movement\snaptap\snaptap.cpp" />
+    <ClCompile Include="src\core\modulehandler\modules\movement\bridgeassist\bridgeassist.cpp" />
     <ClCompile Include="src\core\modulehandler\modules\combat\velocity\velocity.cpp" />
+    <ClCompile Include="src\core\modulehandler\modules\combat\autoclicker\autoclicker.cpp" />
+    <ClCompile Include="src\core\modulehandler\modules\combat\aimassist\aimassist.cpp" />
+    <ClCompile Include="src\core\modulehandler\modules\combat\sprintreset\sprintreset.cpp" />
+    <ClCompile Include="src\core\modulehandler\modules\combat\hitselect\hitselect.cpp" />
+    <ClCompile Include="src\core\modulehandler\modules\utility\friends\friends.cpp" />
+    <ClCompile Include="src\core\modulehandler\modules\utility\teams\teams.cpp" />
+    <ClCompile Include="src\core\modulehandler\modules\utility\autotool\autotool.cpp" />
+    <ClCompile Include="src\core\modulehandler\modules\utility\antibot\antibot.cpp" />
     <ClCompile Include="src\core\modulehandler\modules\utility\arraylist\arrayList.cpp" />
     <ClCompile Include="src\core\modulehandler\modules\visuals\fullbright\fullbright.cpp" />
     <ClCompile Include="src\core\modulehandler\modules\visuals\watermark\watermark.cpp" />
     <ClCompile Include="src\core\modulehandler\modules\visuals\esp\esp.cpp" />
     <ClCompile Include="src\core\modulehandler\modules\visuals\nametags\nametags.cpp" />
     <ClCompile Include="src\core\modulehandler\modules\visuals\radar\radar.cpp" />
+    <ClCompile Include="src\core\modulehandler\modules\visuals\itemesp\itemesp.cpp" />
+    <ClCompile Include="src\core\modulehandler\modules\visuals\chestesp\chestesp.cpp" />
+    <ClCompile Include="src\core\modulehandler\modules\visuals\pointers\pointers.cpp" />
+    <ClCompile Include="src\core\modulehandler\modules\visuals\indicators\indicators.cpp" />
+    <ClCompile Include="src\core\modulehandler\modules\visuals\trajectories\trajectories.cpp" />
     <!-- Menu -->
     <ClCompile Include="src\core\rendering\menu\menu.cpp" />
     <!-- ImGui -->
@@ -151,6 +177,7 @@
     <ClInclude Include="src\core\utilities\logger.h" />
     <ClInclude Include="src\core\utilities\keys.h" />
     <ClInclude Include="src\core\utilities\config.h" />
+    <ClInclude Include="src\core\utilities\item_utils.h" />
     <ClInclude Include="src\core\utilities\time.h" />
     <ClInclude Include="src\core\utilities\render\render.h" />
     <ClInclude Include="src\core\utilities\math\math.h" />
@@ -166,18 +193,38 @@
     <ClInclude Include="src\core\sdk\net\minecraft\util\Vec3.h" />
     <ClInclude Include="src\core\sdk\java\lang\String.h" />
     <ClInclude Include="src\core\sdk\java\util\List.h" />
+    <ClInclude Include="src\core\network\netty_packet_hook.h" />
+    <ClInclude Include="src\core\network\netty_packet_hook_class.h" />
     <ClInclude Include="src\core\rendering\uirendering.h" />
+    <ClInclude Include="src\core\rendering\render_performance.h" />
+    <ClInclude Include="src\core\rendering\notification_manager.h" />
     <ClInclude Include="src\core\rendering\intro\intro.h" />
     <ClInclude Include="src\core\rendering\menu\menu.h" />
     <ClInclude Include="src\core\modulehandler\modulebase.h" />
     <ClInclude Include="src\core\modulehandler\data.h" />
     <ClInclude Include="src\core\modulehandler\modulehandler.h" />
+    <ClInclude Include="src\core\managers\friends_manager.h" />
+    <ClInclude Include="src\core\managers\teams_manager.h" />
+    <ClInclude Include="src\core\managers\target_manager.h" />
+    <ClInclude Include="src\core\managers\antibot_manager.h" />
     <ClInclude Include="src\core\modulehandler\modules\movement\sprint\sprint.h" />
     <ClInclude Include="src\core\modulehandler\modules\combat\velocity\velocity.h" />
+    <ClInclude Include="src\core\modulehandler\modules\combat\aimassist\aimassist.h" />
+    <ClInclude Include="src\core\modulehandler\modules\combat\sprintreset\sprintreset.h" />
+    <ClInclude Include="src\core\modulehandler\modules\combat\hitselect\hitselect.h" />
+    <ClInclude Include="src\core\modulehandler\modules\utility\friends\friends.h" />
+    <ClInclude Include="src\core\modulehandler\modules\utility\teams\teams.h" />
+    <ClInclude Include="src\core\modulehandler\modules\utility\autotool\autotool.h" />
+    <ClInclude Include="src\core\modulehandler\modules\utility\antibot\antibot.h" />
     <ClInclude Include="src\core\modulehandler\modules\utility\arraylist\arrayList.h" />
     <ClInclude Include="src\core\modulehandler\modules\visuals\esp\esp.h" />
     <ClInclude Include="src\core\modulehandler\modules\visuals\nametags\nametags.h" />
     <ClInclude Include="src\core\modulehandler\modules\visuals\radar\radar.h" />
+    <ClInclude Include="src\core\modulehandler\modules\visuals\itemesp\itemesp.h" />
+    <ClInclude Include="src\core\modulehandler\modules\visuals\chestesp\chestesp.h" />
+    <ClInclude Include="src\core\modulehandler\modules\visuals\pointers\pointers.h" />
+    <ClInclude Include="src\core\modulehandler\modules\visuals\indicators\indicators.h" />
+    <ClInclude Include="src\core\modulehandler\modules\visuals\trajectories\trajectories.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

@@ -48,11 +48,10 @@ static DWORD WINAPI MainThread(LPVOID param) {
     Core::s_running = true;
     Logger::Success("MeshClient v1.0 ready! Press INSERT to open menu.");
     
-    // Lightweight update loop — does NOT block rendering
+    // Keep the DLL alive. Module updates run from the render/client frame so
+    // JNI-heavy modules do not touch Minecraft from this background thread.
     while (Core::s_running) {
-        Keys::Update();
-        ModuleManager::Update();
-        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
     
     return 0;

@@ -12,7 +12,21 @@ public:
     void LoadSettings(const nlohmann::json& settings) override;
     bool HasSettings() const override { return true; }
     
-    // Settings (percentage of knockback to keep, 0 = no knockback)
-    float m_horizontalPercent = 0.0f;
-    float m_verticalPercent = 0.0f;
+    enum class Mode {
+        DELAYED = 0,
+        JUMP_RESET = 1
+    };
+    
+    // Settings
+    Mode m_mode = Mode::DELAYED;
+    int m_transactionDelayMs = 120;
+    
+    // Jump Reset specific settings
+    float m_chance = 100.0f;           // % chance to trigger jump reset
+    bool m_onlyWhileMoving = false;     // Only jump reset while moving
+    bool m_onlyWhileClicking = false;   // Only jump reset while holding LMB
+    
+private:
+    bool m_stopFlag = false;  // Prevents multiple triggers per hit
+    int m_beginHurtTime = 0;  // Tracks when hit started
 };

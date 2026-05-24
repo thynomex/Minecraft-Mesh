@@ -6,6 +6,8 @@
 struct ProcessInfo {
     DWORD pid;
     std::string name;
+    std::string windowTitle;  // Actual window title from HWND
+    std::string clientType;
 };
 
 class ProcessScanner {

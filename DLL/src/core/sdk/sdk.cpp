@@ -5,6 +5,7 @@
 #include <vector>
 #include <string>
 #include <cstring>
+#include <Windows.h>
 
 // ─── Cached discovered field names ──────────────────────────────────────────
 std::string SDK::s_mcInstanceField;     // static field holding the MC singleton
@@ -14,6 +15,15 @@ std::string SDK::s_thePlayerField;      // instance field for thePlayer
 std::string SDK::s_gameSettingsField;   // instance field for gameSettings
 std::string SDK::s_loadedEntityListField; // World.loadedEntityList
 std::string SDK::s_gammaField;          // gammaSetting in GameSettings
+
+static bool ShouldLogMappingDetails() {
+    static int enabled = -1;
+    if (enabled == -1) {
+        char value[8] = {};
+        enabled = GetEnvironmentVariableA("MESH_MAPPING_DEBUG", value, sizeof(value)) > 0 ? 1 : 0;
+    }
+    return enabled == 1;
+}
 
 // ─── Reflection helpers ─────────────────────────────────────────────────────
 struct FieldInfo {
@@ -133,9 +143,10 @@ bool SDK::DiscoverMappings(JNIEnv* env) {
     auto fields = GetAllFields(env, StrayCache::minecraftClass);
     Logger::Info(("MC class has " + std::to_string(fields.size()) + " fields").c_str());
     
-    // Log ALL fields for debugging
-    for (auto& fi : fields) {
-        Logger::Info(("  MC." + fi.name + " : " + fi.typeName + (fi.isStatic ? " [static]" : "")).c_str());
+    if (ShouldLogMappingDetails()) {
+        for (auto& fi : fields) {
+            Logger::Info(("  MC." + fi.name + " : " + fi.typeName + (fi.isStatic ? " [static]" : "")).c_str());
+        }
     }
     
     // Find the static field whose type is the Minecraft class itself (singleton)
@@ -275,7 +286,8 @@ bool SDK::DiscoverMappings(JNIEnv* env) {
 
         for (auto& fi : worldFields) {
             if (fi.typeName == "java.util.List") {
-                Logger::Info(("  World list field: '" + fi.name + "'").c_str());
+                if (ShouldLogMappingDetails())
+                    Logger::Info(("  World list field: '" + fi.name + "'").c_str());
                 if (fi.name == "f" || fi.name == "loadedEntityList" || fi.name == "field_72996_f") {
                     s_loadedEntityListField = fi.name;
                     Logger::Success(("Discovered loadedEntityList field: '" + fi.name + "'").c_str());
@@ -301,7 +313,8 @@ bool SDK::DiscoverMappings(JNIEnv* env) {
         
         for (auto& fi : gsFields) {
             if (fi.typeName == "float") {
-                Logger::Info(("  GS float field: '" + fi.name + "'").c_str());
+                if (ShouldLogMappingDetails())
+                    Logger::Info(("  GS float field: '" + fi.name + "'").c_str());
             }
         }
     }

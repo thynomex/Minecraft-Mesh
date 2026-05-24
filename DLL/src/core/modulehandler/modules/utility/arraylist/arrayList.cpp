@@ -16,11 +16,18 @@ void ArrayList::OnRender() {
     
     if (enabledModules.empty()) return;
     
-    // Sort by name length (longest first)
-    std::sort(enabledModules.begin(), enabledModules.end(),
-        [](const auto& a, const auto& b) {
-            return a->GetName().length() > b->GetName().length();
-        });
+    // Sort based on selected mode
+    if (m_sortMode == SortMode::LENGTH) {
+        std::sort(enabledModules.begin(), enabledModules.end(),
+            [](const auto& a, const auto& b) {
+                return a->GetName().length() > b->GetName().length();
+            });
+    } else {
+        std::sort(enabledModules.begin(), enabledModules.end(),
+            [](const auto& a, const auto& b) {
+                return a->GetName() < b->GetName();
+            });
+    }
     
     ImDrawList* drawList = ImGui::GetForegroundDrawList();
     
@@ -60,4 +67,25 @@ void ArrayList::OnRender() {
         
         y += rectH + 2.0f;
     }
+}
+
+void ArrayList::DrawSettings() {
+    ImGui::TextWrapped("Choose how modules are sorted in the list.");
+    ImGui::Spacing();
+    
+    const char* modes[] = { "Length (longest first)", "Alphabetical (A-Z)" };
+    int currentMode = (int)m_sortMode;
+    ImGui::Text("Sort Mode:");
+    ImGui::SetNextItemWidth(200);
+    if (ImGui::Combo("##sort_mode", &currentMode, modes, IM_ARRAYSIZE(modes))) {
+        m_sortMode = (SortMode)currentMode;
+    }
+}
+
+nlohmann::json ArrayList::SaveSettings() const {
+    return {{"sortMode", (int)m_sortMode}};
+}
+
+void ArrayList::LoadSettings(const nlohmann::json& settings) {
+    m_sortMode = (SortMode)settings.value("sortMode", (int)m_sortMode);
 }

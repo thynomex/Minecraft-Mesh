@@ -1,8 +1,16 @@
 #include "menu.h"
 #include "../../modulehandler/modulehandler.h"
+#include "../../managers/friends_manager.h"
+#include "../../managers/target_manager.h"
+#include "../../java/java.h"
+#include "../../sdk/strayCache.h"
+#include "../../sdk/net/minecraft/client/Minecraft.h"
+#include "../../sdk/net/minecraft/entity/Entity.h"
+#include "../../sdk/net/minecraft/world/World.h"
 #include "../../utilities/keys.h"
 #include "../../utilities/logger.h"
 #include "../../utilities/config.h"
+#include "../notification_manager.h"
 #include "imgui_internal.h"
 #include "regular.h"
 #include "Icons.h"
@@ -109,7 +117,14 @@ static void DrawCategoryIcon(ImDrawList* dl, ImVec2 c, int id, ImU32 color) {
             dl->AddCircle(c, 3.2f, color, 20, t);
             break;
         }
-        case 4: { // Config: sliders/document
+        case 4: { // Playerlist: grouped players
+            dl->AddCircle(ImVec2(c.x - 5.0f, c.y - 4.0f), 4.5f, color, 24, t);
+            dl->AddCircle(ImVec2(c.x + 7.0f, c.y - 5.0f), 3.8f, color, 24, t);
+            dl->AddLine(ImVec2(c.x - 14.0f, c.y + 8.0f), ImVec2(c.x + 14.0f, c.y + 8.0f), color, t);
+            dl->AddLine(ImVec2(c.x - 10.0f, c.y + 2.0f), ImVec2(c.x + 10.0f, c.y + 2.0f), color, t);
+            break;
+        }
+        case 5: { // Config: sliders/document
             dl->AddRect(ImVec2(c.x - 10.0f, c.y - 12.0f), ImVec2(c.x + 10.0f, c.y + 12.0f), color, 3.0f, 0, t);
             dl->AddLine(ImVec2(c.x - 5.0f, c.y - 4.0f), ImVec2(c.x + 5.0f, c.y - 4.0f), color, t);
             dl->AddCircleFilled(ImVec2(c.x - 2.0f, c.y - 4.0f), 2.0f, color, 12);
@@ -128,6 +143,7 @@ static void DrawConfigManagerPanel() {
     static bool serverFiltered = false;
     static int selectedConfig = -1;
     static std::string pendingOverwrite;
+    static std::string pendingDelete;
     static std::string status = "Ready";
 
     std::vector<ConfigInfo> configs = Config::ListModuleConfigs(serverFiltered);
@@ -191,8 +207,10 @@ static void DrawConfigManagerPanel() {
             ImGui::OpenPopup("Overwrite config?");
         } else if (Config::SaveModuleConfig(name)) {
             status = "Saved " + name;
+            NotificationManager::Success("Config saved", name);
         } else {
             status = "Save failed";
+            NotificationManager::Error("Config save failed", name);
         }
     }
     ImGui::SameLine();
@@ -200,7 +218,20 @@ static void DrawConfigManagerPanel() {
     ImGui::BeginDisabled(!canLoad);
     if (ImGui::Button("Load", ImVec2(86, 30))) {
         std::string name = configs[selectedConfig].name;
-        status = Config::LoadModuleConfig(name) ? "Loaded " + name : "Load failed";
+        if (Config::LoadModuleConfig(name)) {
+            status = "Loaded " + name;
+            NotificationManager::Success("Config loaded", name);
+        } else {
+            status = "Load failed";
+            NotificationManager::Error("Config load failed", name);
+        }
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!canLoad);
+    if (ImGui::Button("Delete", ImVec2(86, 30))) {
+        pendingDelete = configs[selectedConfig].name;
+        ImGui::OpenPopup("Delete config?");
     }
     ImGui::EndDisabled();
     ImGui::SameLine();
@@ -213,7 +244,34 @@ static void DrawConfigManagerPanel() {
         ImGui::Text("Overwrite '%s'?", pendingOverwrite.c_str());
         ImGui::Spacing();
         if (ImGui::Button("Overwrite", ImVec2(100, 28))) {
-            status = Config::SaveModuleConfig(pendingOverwrite) ? "Overwritten " + pendingOverwrite : "Save failed";
+            if (Config::SaveModuleConfig(pendingOverwrite)) {
+                status = "Overwritten " + pendingOverwrite;
+                NotificationManager::Success("Config overwritten", pendingOverwrite);
+            } else {
+                status = "Save failed";
+                NotificationManager::Error("Config save failed", pendingOverwrite);
+            }
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(86, 28))) {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+
+    if (ImGui::BeginPopupModal("Delete config?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::Text("Delete '%s'?", pendingDelete.c_str());
+        ImGui::Spacing();
+        if (ImGui::Button("Delete", ImVec2(100, 28))) {
+            if (Config::DeleteModuleConfig(pendingDelete)) {
+                status = "Deleted " + pendingDelete;
+                NotificationManager::Warning("Config deleted", pendingDelete);
+            } else {
+                status = "Delete failed";
+                NotificationManager::Error("Config delete failed", pendingDelete);
+            }
+            selectedConfig = -1;
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
@@ -228,6 +286,199 @@ static void DrawConfigManagerPanel() {
     ImGui::TextColored(ImColor(110, 122, 118, 255), "%s", status.c_str());
     ImGui::TextColored(ImColor(80, 92, 88, 255), "%s", Config::GetConfigDirPath());
     ImGui::PopFont();
+}
+
+static std::string FitTextToWidth(ImFont* font, float fontSize, const std::string& text, float maxWidth) {
+    if (!font || maxWidth <= 4.0f || text.empty())
+        return "";
+    if (font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, text.c_str()).x <= maxWidth)
+        return text;
+
+    const char* suffix = "...";
+    float suffixWidth = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, suffix).x;
+    if (suffixWidth >= maxWidth)
+        return "";
+
+    size_t lo = 0;
+    size_t hi = text.size();
+    while (lo < hi) {
+        size_t mid = (lo + hi + 1) / 2;
+        std::string candidate = text.substr(0, mid);
+        float width = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, candidate.c_str()).x + suffixWidth;
+        if (width <= maxWidth)
+            lo = mid;
+        else
+            hi = mid - 1;
+    }
+
+    while (lo > 0 && (unsigned char)text[lo - 1] < 32)
+        --lo;
+    return text.substr(0, lo) + suffix;
+}
+
+static void DrawClippedText(ImDrawList* dl, ImFont* font, float fontSize, const ImVec2& pos,
+                            ImU32 color, const std::string& text, const ImVec4& clipRect) {
+    if (!dl || !font || text.empty())
+        return;
+    dl->AddText(font, fontSize, pos, color, text.c_str(), nullptr, 0.0f, &clipRect);
+}
+
+struct PlayerListEntry {
+    std::string name;
+    double distance;
+    bool friendState;
+    bool marked;
+};
+
+static std::vector<PlayerListEntry> CollectCurrentPlayers() {
+    std::vector<PlayerListEntry> players;
+    JNIEnv* env = Java::GetEnv();
+    if (!env || !StrayCache::entityPlayerClass)
+        return players;
+
+    jobject world = Minecraft::GetTheWorld();
+    jobject local = Minecraft::GetThePlayer();
+    if (!world || !local) {
+        if (world) env->DeleteLocalRef(world);
+        if (local) env->DeleteLocalRef(local);
+        return players;
+    }
+
+    jobject list = World::GetLoadedEntityList(world);
+    jclass listClass = list ? env->FindClass("java/util/List") : nullptr;
+    jmethodID size = listClass ? env->GetMethodID(listClass, "size", "()I") : nullptr;
+    jmethodID get = listClass ? env->GetMethodID(listClass, "get", "(I)Ljava/lang/Object;") : nullptr;
+    if (!list || !size || !get) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        if (listClass) env->DeleteLocalRef(listClass);
+        if (list) env->DeleteLocalRef(list);
+        env->DeleteLocalRef(local);
+        env->DeleteLocalRef(world);
+        return players;
+    }
+
+    jint count = env->CallIntMethod(list, size);
+    for (jint i = 0; i < count; ++i) {
+        jobject entity = env->CallObjectMethod(list, get, i);
+        if (!entity)
+            continue;
+        bool valid = !env->IsSameObject(entity, local) && env->IsInstanceOf(entity, StrayCache::entityPlayerClass);
+        if (valid) {
+            std::string name = Entity::GetName(entity);
+            if (!name.empty()) {
+                PlayerListEntry entry;
+                entry.name = name;
+                entry.distance = Entity::GetDistanceTo(local, Entity::GetPosX(entity), Entity::GetPosY(entity), Entity::GetPosZ(entity));
+                entry.friendState = FriendsManager::IsFriend(name);
+                entry.marked = TargetManager::IsMarkedTarget(name);
+                players.push_back(entry);
+            }
+        }
+        env->DeleteLocalRef(entity);
+    }
+
+    if (listClass) env->DeleteLocalRef(listClass);
+    env->DeleteLocalRef(list);
+    env->DeleteLocalRef(local);
+    env->DeleteLocalRef(world);
+    std::sort(players.begin(), players.end(), [](const PlayerListEntry& a, const PlayerListEntry& b) {
+        return a.name < b.name;
+    });
+    return players;
+}
+
+static void DrawPlayerListPanel() {
+    static std::string status = "Select a player action";
+    std::vector<PlayerListEntry> players = CollectCurrentPlayers();
+
+    ImGui::PushFont(GetMeshMenu().nameCheat2);
+    ImGui::TextColored(ImColor(155, 231, 183, 255), "Playerlist");
+    ImGui::PopFont();
+    ImGui::PushFont(GetMeshMenu().smallFont);
+    ImGui::TextColored(ImColor(205, 215, 211, 255), "Current world players. Friend state affects nametags and team checks.");
+    ImGui::PopFont();
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    if (players.empty()) {
+        ImGui::TextColored(ImColor(105, 114, 112, 255), "No players loaded.");
+    } else {
+        ImGui::BeginChild("##playerlist_rows", ImVec2(0, -34), true);
+        for (PlayerListEntry& player : players) {
+            ImGui::PushID(player.name.c_str());
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(player.marked ? ImColor(255, 105, 105, 255) :
+                player.friendState ? ImColor(120, 200, 255, 255) : ImColor(230, 238, 235, 255),
+                "%s", player.name.c_str());
+            ImGui::SameLine(260.0f);
+            ImGui::TextColored(ImColor(115, 126, 122, 255), "%.0fm", player.distance);
+            ImGui::SameLine(335.0f);
+            if (ImGui::Button(player.friendState ? "Unfriend" : "Friend", ImVec2(92, 28))) {
+                bool changed = player.friendState ? FriendsManager::Remove(player.name) : FriendsManager::Add(player.name);
+                if (changed) {
+                    Config::SaveClient();
+                    status = (player.friendState ? "Unfriended " : "Friended ") + player.name;
+                    if (player.friendState)
+                        NotificationManager::Info("Friend removed", player.name + " was removed from friends.");
+                    else
+                        NotificationManager::Success("Friend added", player.name + " was added to friends.");
+                }
+            }
+            ImGui::SameLine();
+            if (ImGui::Button(player.marked ? "Clear Target" : "Mark Target", ImVec2(106, 28))) {
+                if (player.marked) {
+                    TargetManager::ClearMarkedTarget();
+                    status = "Target cleared";
+                    NotificationManager::Info("Target cleared", player.name);
+                } else {
+                    TargetManager::SetMarkedTarget(player.name);
+                    status = "Marked target " + player.name;
+                    NotificationManager::Warning("Target marked", player.name + " will get extra highlight.");
+                }
+            }
+            ImGui::Separator();
+            ImGui::PopID();
+        }
+        ImGui::EndChild();
+    }
+
+    ImGui::PushFont(GetMeshMenu().smallFont);
+    ImGui::TextColored(ImColor(110, 122, 118, 255), "%s", status.c_str());
+    ImGui::PopFont();
+}
+
+static void DrawCustomResizeHandle() {
+    ImGuiWindow* window = ImGui::GetCurrentWindow();
+    if (!window) return;
+
+    ImVec2 pos = ImGui::GetWindowPos();
+    ImVec2 size = ImGui::GetWindowSize();
+    ImVec2 minSize(700.0f, 520.0f);
+    ImVec2 maxSize(1100.0f, 820.0f);
+    ImVec2 handleMin(pos.x + size.x - 18.0f, pos.y + size.y - 18.0f);
+    ImVec2 handleMax(pos.x + size.x, pos.y + size.y);
+
+    ImGui::SetCursorScreenPos(handleMin);
+    ImGui::InvisibleButton("##mesh_resize_handle", ImVec2(18.0f, 18.0f));
+    bool hovered = ImGui::IsItemHovered();
+    bool active = ImGui::IsItemActive();
+    if (hovered || active)
+        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNWSE);
+    if (active) {
+        ImVec2 delta = ImGui::GetIO().MouseDelta;
+        ImVec2 next((std::max)(minSize.x, (std::min)(maxSize.x, size.x + delta.x)),
+                    (std::max)(minSize.y, (std::min)(maxSize.y, size.y + delta.y)));
+        ImGui::SetWindowSize(next);
+    }
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImU32 col = (hovered || active) ? Col(155, 231, 183, 210) : Col(155, 231, 183, 60);
+    for (int i = 0; i < 3; ++i) {
+        float off = 5.0f + i * 4.0f;
+        dl->AddLine(ImVec2(handleMax.x - off, handleMax.y - 3.0f),
+            ImVec2(handleMax.x - 3.0f, handleMax.y - off), col, 1.4f);
+    }
 }
 
 // ─── Upload logo texture to OpenGL ───────────────────────────────────────────
@@ -319,7 +570,8 @@ void Menu::DrawTabs()
         Tab("2", "Movement", 1);
         Tab("3", "Visuals", 2);
         Tab("4", "Misc", 3);
-        Tab("5", "Config", 4);
+        Tab("5", "Playerlist", 4);
+        Tab("6", "Config", 5);
     }
     ImGui::EndGroup();
 }
@@ -338,7 +590,8 @@ void Menu::DrawContent()
         case 1: cat = ModuleCategory::MOVEMENT; break;
         case 2: cat = ModuleCategory::RENDER; break;
         case 3: cat = ModuleCategory::UTILITY; break;
-        case 4: cat = ModuleCategory::CONFIG; break;
+        case 4: cat = ModuleCategory::PLAYERLIST; break;
+        case 5: cat = ModuleCategory::CONFIG; break;
     }
 
     // Collect modules for this category
@@ -348,19 +601,43 @@ void Menu::DrawContent()
             catModules.push_back(mod);
     }
 
-    // Reset selected module when switching tabs if out of range
-    if (m_selectedModule >= (int)catModules.size())
-        m_selectedModule = -1;
+    // Sort modules alphabetically by name (A-Z)
+    std::sort(catModules.begin(), catModules.end(),
+        [](const std::shared_ptr<ModuleBase>& a, const std::shared_ptr<ModuleBase>& b) {
+            return a->GetName() < b->GetName();
+        });
+
+    int selectedIndex = -1;
+    for (int i = 0; i < (int)catModules.size(); ++i) {
+        if (catModules[i]->GetName() == m_selectedModuleName) {
+            selectedIndex = i;
+            break;
+        }
+    }
 
     // ── LEFT PANEL: Module list ──
     ImVec2 winSize = ImGui::GetWindowSize();
     float contentTop = 56.0f;
     float contentBottomPad = 22.0f;
     float listX = 86.0f;
-    float settingsX = winSize.x * 0.60f;
+    float settingsX = listX + (std::min)(280.0f, winSize.x * 0.35f);
     float listW = settingsX - listX - 18.0f;
     float settingsW = winSize.x - settingsX - 18.0f;
     float panelH = winSize.y - contentTop - contentBottomPad;
+
+    if (m_activeTab == 4 || m_activeTab == 5) {
+        ImGui::SetCursorPos(ImVec2(listX, contentTop));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16, 14));
+        ImGui::BeginChild(m_activeTab == 4 ? "PLAYERLIST_FULL_PANEL" : "CONFIG_FULL_PANEL",
+            ImVec2(winSize.x - listX - 18.0f, panelH), true);
+        if (m_activeTab == 4)
+            DrawPlayerListPanel();
+        else
+            DrawConfigManagerPanel();
+        ImGui::EndChild();
+        ImGui::PopStyleVar();
+        return;
+    }
 
     ImGui::SetCursorPos(ImVec2(listX, contentTop));
     ImGui::BeginChild("MODULE_LIST", ImVec2(listW, panelH), false, ImGuiWindowFlags_NoScrollbar);
@@ -371,11 +648,11 @@ void Menu::DrawContent()
         for (int i = 0; i < (int)catModules.size(); i++)
         {
             auto& mod = catModules[i];
-            bool isSelected = (m_selectedModule == i);
+            bool isSelected = (selectedIndex == i);
             bool enabled = mod->IsEnabled();
             
             // Full-width selectable row using InvisibleButton BEFORE drawing visuals
-            float rowHeight = 38.0f;
+            float rowHeight = 44.0f;
             ImVec2 rowStart = ImGui::GetCursorScreenPos();
             float rowWidth = ImGui::GetContentRegionAvail().x;
             
@@ -402,47 +679,61 @@ void Menu::DrawContent()
             
             // Selection logic: left click selects, right click also selects
             bool keyClicked = false;
-            ImVec2 keyMin(rowStart.x + rowWidth - 64.0f, rowStart.y + 8.0f);
-            ImVec2 keyMax(rowStart.x + rowWidth - 25.0f, rowStart.y + 29.0f);
+            ImVec2 keyMin(rowStart.x + rowWidth - 78.0f, rowStart.y + 11.0f);
+            ImVec2 keyMax(rowStart.x + rowWidth - 24.0f, rowStart.y + 32.0f);
             keyClicked = ImGui::IsMouseClicked(ImGuiMouseButton_Left) && ImGui::IsMouseHoveringRect(keyMin, keyMax);
 
             if ((rowClicked || rowRightClicked) && !keyClicked) {
-                m_selectedModule = i;
+                m_selectedModuleName = mod->GetName();
+                selectedIndex = i;
                 if (rowClicked) {
                     mod->Toggle();
                 }
             }
             if (rowMiddleClicked) {
                 bindingModule = mod.get();
-                m_selectedModule = i;
-            }
-            
-            ImGui::SetCursorScreenPos(ImVec2(rowStart.x + 10, rowStart.y + 9));
-            if (PremiumToggle(("##mod_toggle_" + mod->GetName()).c_str(), &enabled, 0.82f)) {
-                mod->SetEnabled(enabled);
-                m_selectedModule = i;
+                m_selectedModuleName = mod->GetName();
+                selectedIndex = i;
             }
 
-            dl->AddText(generalTable, 14.0f, ImVec2(rowStart.x + 52, rowStart.y + 7),
-                enabled ? Col(242, 252, 246) : Col(180, 186, 185), mod->GetName().c_str());
-            dl->AddText(smallFont, 12.0f, ImVec2(rowStart.x + 52, rowStart.y + 22),
-                Col(105, 114, 112, isSelected ? 210 : 160), mod->GetDescription().c_str());
+            ImGui::SetCursorScreenPos(ImVec2(rowStart.x + 10, rowStart.y + 12));
+            if (PremiumToggle(("##mod_toggle_" + mod->GetName()).c_str(), &enabled, 0.82f)) {
+                mod->SetEnabled(enabled);
+                m_selectedModuleName = mod->GetName();
+                selectedIndex = i;
+            }
+
+            float textX = rowStart.x + 52.0f;
+            float textRight = keyMin.x - 10.0f;
+            float textW = (std::max)(24.0f, textRight - textX);
+            ImVec4 textClip(textX, rowStart.y + 3.0f, textRight, rowStart.y + rowHeight - 3.0f);
+            std::string nameText = FitTextToWidth(generalTable, 14.0f, mod->GetName(), textW);
+            std::string descText = FitTextToWidth(smallFont, 12.0f, mod->GetDescription(), textW);
+            DrawClippedText(dl, generalTable, 14.0f, ImVec2(textX, rowStart.y + 7.0f),
+                enabled ? Col(242, 252, 246) : Col(180, 186, 185), nameText, textClip);
+            DrawClippedText(dl, smallFont, 12.0f, ImVec2(textX, rowStart.y + 25.0f),
+                Col(105, 114, 112, isSelected ? 210 : 160), descText, textClip);
 
             bool bindingThis = bindingModule == mod.get();
             dl->AddRectFilled(keyMin, keyMax, bindingThis ? Col(73, 120, 93, 235) : Col(22, 25, 28, 235), 5.0f);
             dl->AddRect(keyMin, keyMax, bindingThis ? Col(155, 231, 183, 190) : Col(76, 84, 90, 160), 5.0f);
             const char* keyText = bindingThis ? "..." : KeyName(mod->GetKeybind());
             ImVec2 keyTextSize = ImGui::CalcTextSize(keyText);
+            if (keyTextSize.x > (keyMax.x - keyMin.x - 8.0f)) {
+                keyText = mod->GetKeybind() ? "Key" : "[]";
+                keyTextSize = ImGui::CalcTextSize(keyText);
+            }
             dl->AddText(ImVec2(keyMin.x + (keyMax.x - keyMin.x - keyTextSize.x) * 0.5f, keyMin.y + 3.0f),
                 bindingThis ? Col(235, 255, 244) : Col(150, 160, 158), keyText);
             if (keyClicked) {
                 bindingModule = mod.get();
-                m_selectedModule = i;
+                m_selectedModuleName = mod->GetName();
+                selectedIndex = i;
             }
             
             // Draw settings indicator on the right side
             if (mod->HasSettings()) {
-                ImVec2 arrowPos(rowStart.x + rowWidth - 16, rowStart.y + 10);
+                ImVec2 arrowPos(rowStart.x + rowWidth - 15, rowStart.y + 13);
                 dl->AddText(arrowPos,
                     Col(155, 231, 183, isSelected ? 210 : 70), ">");
             }
@@ -458,8 +749,10 @@ void Menu::DrawContent()
     if (bindingModule) {
         int key = ReadPressedKey();
         if (key == VK_ESCAPE) {
+            bindingModule->SetKeybind(0);
+            Config::SaveClient();
             bindingModule = nullptr;
-        } else if (key == VK_BACK) {
+        } else if (key == VK_BACK || key == VK_DELETE) {
             bindingModule->SetKeybind(0);
             Config::SaveClient();
             bindingModule = nullptr;
@@ -478,19 +771,16 @@ void Menu::DrawContent()
 
     // ── RIGHT PANEL: Settings for selected module ──
     ImGui::SetCursorPos(ImVec2(settingsX, contentTop));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12, 10));
-    ImGui::BeginChild("SETTINGS_PANEL", ImVec2(settingsW, panelH));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(34, 22));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 6.0f);
+    ImGui::BeginChild("SETTINGS_PANEL", ImVec2(settingsW, panelH), true);
     {
         ImGui::PushFont(generalTable);
         ImGui::SetCursorPosY(8.f);
         
-        if (m_activeTab == 4)
+        if (selectedIndex >= 0 && selectedIndex < (int)catModules.size())
         {
-            DrawConfigManagerPanel();
-        }
-        else if (m_selectedModule >= 0 && m_selectedModule < (int)catModules.size())
-        {
-            auto& mod = catModules[m_selectedModule];
+            auto& mod = catModules[selectedIndex];
             
             // Module name header
             ImGui::PushFont(nameCheat2);
@@ -511,7 +801,10 @@ void Menu::DrawContent()
                 ImGui::TextColored(ImColor(133, 133, 133, 255), "SETTINGS");
                 ImGui::PopFont();
                 ImGui::Spacing();
+                float itemWidth = (std::min)(460.0f, ImGui::GetContentRegionAvail().x * 0.72f);
+                ImGui::PushItemWidth(itemWidth);
                 mod->DrawSettings();
+                ImGui::PopItemWidth();
             } else {
                 ImGui::PushFont(smallFont);
                 ImGui::TextColored(ImColor(80, 80, 80, 255), "No settings for this module");
@@ -534,7 +827,7 @@ void Menu::DrawContent()
         ImGui::PopFont();
     }
     ImGui::EndChild();
-    ImGui::PopStyleVar();
+    ImGui::PopStyleVar(2);
 }
 
 // ─── Main Render ──────────────────────────────────────────────────────────────
@@ -567,9 +860,10 @@ void Menu::Render()
     ImGui::SetNextWindowPos(center, ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(ImVec2(760, 560), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSizeConstraints(ImVec2(700, 520), ImVec2(1100, 820));
-    
+
     ImGui::Begin("###MeshClientMain", &m_visible,
-        ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse);
+        ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize |
+        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     {
         auto background_list = ImGui::GetBackgroundDrawList();
         auto draw_list = ImGui::GetWindowDrawList();
@@ -620,6 +914,7 @@ void Menu::Render()
 
         // Module content
         DrawContent();
+        DrawCustomResizeHandle();
     }
     ImGui::End();
 }

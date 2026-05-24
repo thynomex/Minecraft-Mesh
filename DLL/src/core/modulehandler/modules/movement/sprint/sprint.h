@@ -14,4 +14,8 @@ public:
     
     // Settings
     bool m_omniSprint = false;
+    bool m_allowSideways = true;
+    bool m_allowBackwards = false;
+    bool m_allowWhileUsingItem = false;
+    bool m_allowInInventory = false;
 };

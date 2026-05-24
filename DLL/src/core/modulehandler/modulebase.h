@@ -3,6 +3,9 @@
 #include "json.hpp"
 #include <string>
 
+struct RenderFrameContext;
+struct RenderSnapshotOptions;
+
 class ModuleBase {
 public:
     ModuleBase(const std::string& name, const std::string& desc, ModuleCategory cat, int key = 0)
@@ -15,6 +18,9 @@ public:
     virtual void OnUpdate() {}
     virtual void OnRender() {}
     virtual void OnWorldRender() {}
+    virtual void OnRender(const RenderFrameContext&) { OnRender(); }
+    virtual void OnWorldRender(const RenderFrameContext&) { OnWorldRender(); }
+    virtual void ContributeSnapshotOptions(RenderSnapshotOptions&) const {}
     
     // Override this to draw module-specific settings in the right panel
     virtual void DrawSettings() {}

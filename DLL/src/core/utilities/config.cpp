@@ -1,5 +1,7 @@
 #include "config.h"
 #include "../modulehandler/modulehandler.h"
+#include "../managers/friends_manager.h"
+#include "../managers/teams_manager.h"
 #include "../sdk/net/minecraft/client/Minecraft.h"
 #include "logger.h"
 #include "json.hpp"
@@ -9,6 +11,8 @@
 #include <string>
 
 using json = nlohmann::json;
+
+static bool g_performanceDebug = false;
 
 static std::string GetMeshDir() {
     char appData[MAX_PATH] = {};
@@ -66,11 +70,25 @@ std::string Config::GetCurrentServerBase() {
     return Minecraft::GetServerBaseAddress();
 }
 
+bool& Config::PerformanceDebug() {
+    return g_performanceDebug;
+}
+
 bool Config::SaveClient() {
     try {
         json root;
         root["version"] = 2;
+        root["performanceDebug"] = g_performanceDebug;
         root["keybinds"] = json::array();
+        root["friends"] = FriendsManager::Friends();
+        root["teams"]["matchScoreboard"] = TeamsManager::MatchScoreboard();
+        root["teams"]["matchNameColor"] = TeamsManager::MatchNameColor();
+        root["teams"]["treatFriendsAsTeam"] = TeamsManager::TreatFriendsAsTeam();
+        root["teams"]["manualColors"] = json::array();
+        for (char code : TeamsManager::ManualColors()) {
+            std::string s(1, code);
+            root["teams"]["manualColors"].push_back(s);
+        }
 
         for (auto& module : ModuleManager::GetModules()) {
             root["keybinds"].push_back({
@@ -103,6 +121,27 @@ bool Config::LoadClient() {
 
         json root;
         file >> root;
+        g_performanceDebug = root.value("performanceDebug", g_performanceDebug);
+        if (root.contains("friends") && root["friends"].is_array()) {
+            std::vector<std::string> values;
+            for (const auto& item : root["friends"])
+                if (item.is_string()) values.push_back(item.get<std::string>());
+            FriendsManager::SetFriends(values);
+        }
+        if (root.contains("teams") && root["teams"].is_object()) {
+            auto& teams = root["teams"];
+            TeamsManager::MatchScoreboard() = teams.value("matchScoreboard", TeamsManager::MatchScoreboard());
+            TeamsManager::MatchNameColor() = teams.value("matchNameColor", TeamsManager::MatchNameColor());
+            TeamsManager::TreatFriendsAsTeam() = teams.value("treatFriendsAsTeam", TeamsManager::TreatFriendsAsTeam());
+            TeamsManager::ManualColors().clear();
+            if (teams.contains("manualColors") && teams["manualColors"].is_array()) {
+                for (const auto& item : teams["manualColors"]) {
+                    if (!item.is_string()) continue;
+                    std::string value = item.get<std::string>();
+                    if (!value.empty()) TeamsManager::SetManualColor(value[0], true);
+                }
+            }
+        }
         json entries = root.contains("keybinds") ? root["keybinds"] : root.value("modules", json::array());
         if (!entries.is_array()) return false;
 
@@ -184,6 +223,19 @@ bool Config::LoadModuleConfig(const std::string& name) {
         Logger::Error("Config: module load failed");
         return false;
     }
+}
+
+bool Config::DeleteModuleConfig(const std::string& name) {
+    std::string path = PathForModuleConfig(name);
+    DWORD attrs = GetFileAttributesA(path.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY))
+        return false;
+    if (!DeleteFileA(path.c_str())) {
+        Logger::Error(("Config: delete failed: " + SanitizeName(name)).c_str());
+        return false;
+    }
+    Logger::Info(("Config deleted: " + SanitizeName(name)).c_str());
+    return true;
 }
 
 bool Config::ModuleConfigExists(const std::string& name) {

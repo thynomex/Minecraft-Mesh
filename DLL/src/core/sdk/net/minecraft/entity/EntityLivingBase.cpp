@@ -23,6 +23,29 @@ static jfieldID FindLivingFloatField(JNIEnv* env, const char* const* names, int 
     return nullptr;
 }
 
+static jfieldID FindEntityDoubleField(JNIEnv* env, const char* const* names, int count) {
+    if (!env || !StrayCache::entityClass) return nullptr;
+    for (int i = 0; i < count; ++i) {
+        jfieldID field = env->GetFieldID(StrayCache::entityClass, names[i], "D");
+        if (field) return field;
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    }
+    return nullptr;
+}
+
+static jfieldID FindEntityIntField(JNIEnv* env, const char* const* names, int count) {
+    jclass classes[] = { StrayCache::entityLivingBaseClass, StrayCache::entityClass };
+    for (jclass clazz : classes) {
+        if (!clazz) continue;
+        for (int i = 0; i < count; ++i) {
+            jfieldID field = env->GetFieldID(clazz, names[i], "I");
+            if (field) return field;
+            if (env->ExceptionCheck()) env->ExceptionClear();
+        }
+    }
+    return nullptr;
+}
+
 static float GetLivingFloat(jobject entity, jfieldID& cache, const char* const* names, int count, float fallback = 0.0f) {
     JNIEnv* env = Java::GetEnv();
     if (!env || !entity) return fallback;
@@ -41,21 +64,46 @@ static float GetLivingFloat(jobject entity, jfieldID& cache, const char* const* 
 float EntityLivingBase::GetHealth(jobject entity) {
     JNIEnv* env = Java::GetEnv();
     if (!env || !entity) return 0.0f;
-    jmethodID method = env->GetMethodID(StrayCache::entityLivingBaseClass, "getHealth", "()F");
-    if (method) return env->CallFloatMethod(entity, method);
-    env->ExceptionClear();
-    method = env->GetMethodID(StrayCache::entityLivingBaseClass, "func_110143_aJ", "()F");
-    if (method) return env->CallFloatMethod(entity, method);
-    env->ExceptionClear();
+    static jmethodID method = nullptr;
+    if (!method) {
+        const char* names[] = { "getHealth", "func_110143_aJ" };
+        for (const char* name : names) {
+            method = StrayCache::entityLivingBaseClass ? env->GetMethodID(StrayCache::entityLivingBaseClass, name, "()F") : nullptr;
+            if (method) break;
+            if (env->ExceptionCheck()) env->ExceptionClear();
+        }
+    }
+    if (method) {
+        float value = env->CallFloatMethod(entity, method);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            return 0.0f;
+        }
+        return value;
+    }
     return 0.0f;
 }
 
 float EntityLivingBase::GetMaxHealth(jobject entity) {
     JNIEnv* env = Java::GetEnv();
     if (!env || !entity) return 20.0f;
-    jmethodID method = env->GetMethodID(StrayCache::entityLivingBaseClass, "getMaxHealth", "()F");
-    if (method) return env->CallFloatMethod(entity, method);
-    env->ExceptionClear();
+    static jmethodID method = nullptr;
+    if (!method) {
+        const char* names[] = { "getMaxHealth", "func_110138_aP" };
+        for (const char* name : names) {
+            method = StrayCache::entityLivingBaseClass ? env->GetMethodID(StrayCache::entityLivingBaseClass, name, "()F") : nullptr;
+            if (method) break;
+            if (env->ExceptionCheck()) env->ExceptionClear();
+        }
+    }
+    if (method) {
+        float value = env->CallFloatMethod(entity, method);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            return 20.0f;
+        }
+        return value;
+    }
     return 20.0f;
 }
 
@@ -64,7 +112,8 @@ void EntityLivingBase::SetMotionX(jobject entity, double motion) {
     if (!env || !entity) return;
     static jfieldID field = nullptr;
     if (!field) {
-        field = env->GetFieldID(StrayCache::entityClass, "v", "D"); // pk/v -> motionX
+        const char* names[] = { "v", "field_70159_w", "motionX" };
+        field = FindEntityDoubleField(env, names, 3);
         if (!field) { env->ExceptionClear(); return; }
     }
     env->SetDoubleField(entity, field, motion);
@@ -75,7 +124,8 @@ void EntityLivingBase::SetMotionY(jobject entity, double motion) {
     if (!env || !entity) return;
     static jfieldID field = nullptr;
     if (!field) {
-        field = env->GetFieldID(StrayCache::entityClass, "w", "D"); // pk/w -> motionY
+        const char* names[] = { "w", "field_70181_x", "motionY" };
+        field = FindEntityDoubleField(env, names, 3);
         if (!field) { env->ExceptionClear(); return; }
     }
     env->SetDoubleField(entity, field, motion);
@@ -86,7 +136,8 @@ void EntityLivingBase::SetMotionZ(jobject entity, double motion) {
     if (!env || !entity) return;
     static jfieldID field = nullptr;
     if (!field) {
-        field = env->GetFieldID(StrayCache::entityClass, "x", "D"); // pk/x -> motionZ
+        const char* names[] = { "x", "field_70179_y", "motionZ" };
+        field = FindEntityDoubleField(env, names, 3);
         if (!field) { env->ExceptionClear(); return; }
     }
     env->SetDoubleField(entity, field, motion);
@@ -97,7 +148,8 @@ double EntityLivingBase::GetMotionX(jobject entity) {
     if (!env || !entity) return 0.0;
     static jfieldID field = nullptr;
     if (!field) {
-        field = env->GetFieldID(StrayCache::entityClass, "v", "D"); // pk/v -> motionX
+        const char* names[] = { "v", "field_70159_w", "motionX" };
+        field = FindEntityDoubleField(env, names, 3);
         if (!field) { env->ExceptionClear(); return 0.0; }
     }
     return env->GetDoubleField(entity, field);
@@ -108,7 +160,8 @@ double EntityLivingBase::GetMotionY(jobject entity) {
     if (!env || !entity) return 0.0;
     static jfieldID field = nullptr;
     if (!field) {
-        field = env->GetFieldID(StrayCache::entityClass, "w", "D"); // pk/w -> motionY
+        const char* names[] = { "w", "field_70181_x", "motionY" };
+        field = FindEntityDoubleField(env, names, 3);
         if (!field) { env->ExceptionClear(); return 0.0; }
     }
     return env->GetDoubleField(entity, field);
@@ -119,7 +172,8 @@ double EntityLivingBase::GetMotionZ(jobject entity) {
     if (!env || !entity) return 0.0;
     static jfieldID field = nullptr;
     if (!field) {
-        field = env->GetFieldID(StrayCache::entityClass, "x", "D"); // pk/x -> motionZ
+        const char* names[] = { "x", "field_70179_y", "motionZ" };
+        field = FindEntityDoubleField(env, names, 3);
         if (!field) { env->ExceptionClear(); return 0.0; }
     }
     return env->GetDoubleField(entity, field);
@@ -131,7 +185,8 @@ int EntityLivingBase::GetHurtTime(jobject entity) {
     // hurtTime is on Entity (pk), not EntityLivingBase (pr)
     static jfieldID field = nullptr;
     if (!field) {
-        field = env->GetFieldID(StrayCache::entityClass, "Z", "I"); // pk/Z -> hurtTime (field_70172_ad)
+        const char* names[] = { "Z", "field_70172_ad", "field_70737_aN", "hurtTime" };
+        field = FindEntityIntField(env, names, 4);
         if (!field) { env->ExceptionClear(); return 0; }
     }
     return env->GetIntField(entity, field);

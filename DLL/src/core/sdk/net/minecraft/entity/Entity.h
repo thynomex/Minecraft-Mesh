@@ -1,5 +1,6 @@
 #pragma once
 #include <jni.h>
+#include <string>
 
 class Entity {
 public:
@@ -11,6 +12,11 @@ public:
     static double GetLastTickPosX(jobject entity);
     static double GetLastTickPosY(jobject entity);
     static double GetLastTickPosZ(jobject entity);
+    static double GetMotionX(jobject entity);
+    static double GetMotionY(jobject entity);
+    static double GetMotionZ(jobject entity);
+    static int GetTicksExisted(jobject entity);
+    static std::string GetUniqueId(jobject entity);
     
     static float GetRotationYaw(jobject entity);
     static float GetRotationPitch(jobject entity);
@@ -29,6 +35,10 @@ public:
     
     // Entity eye height (for tracer lines)
     static float GetEyeHeight(jobject entity);
+    static std::string GetName(jobject entity);
+    static std::string GetDisplayNameText(jobject entity);
+    static std::string GetTeamName(jobject entity);
+    static char GetNameColorCode(jobject entity);
     
     // Check if entity is instance of a class
     static bool IsInstanceOf(jobject entity, jclass clazz);

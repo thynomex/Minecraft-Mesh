@@ -2,6 +2,7 @@
 #include "imgui.h"
 #include "backends/imgui_impl_win32.h"
 #include "../rendering/menu/menu.h"
+#include "../utilities/logger.h"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
@@ -9,14 +10,42 @@ HWND JavaHook::s_hwnd = nullptr;
 WNDPROC JavaHook::s_originalWndProc = nullptr;
 
 void JavaHook::Init(HWND hwnd) {
+    if (!hwnd)
+        return;
+    if (s_hwnd == hwnd && (WNDPROC)GetWindowLongPtr(hwnd, GWLP_WNDPROC) == HookedWndProc)
+        return;
+    if (s_hwnd && s_hwnd != hwnd)
+        Shutdown();
+
+    s_hwnd = hwnd;
+    WNDPROC current = (WNDPROC)GetWindowLongPtr(hwnd, GWLP_WNDPROC);
+    if (current == HookedWndProc)
+        return;
+
+    s_originalWndProc = (WNDPROC)SetWindowLongPtr(hwnd, GWLP_WNDPROC, (LONG_PTR)HookedWndProc);
+    Logger::Info("JavaHook: WndProc installed");
+}
+
+void JavaHook::EnsureInstalled(HWND hwnd) {
+    if (!hwnd)
+        return;
+
+    WNDPROC current = (WNDPROC)GetWindowLongPtr(hwnd, GWLP_WNDPROC);
+    if (current == HookedWndProc)
+        return;
+
     s_hwnd = hwnd;
     s_originalWndProc = (WNDPROC)SetWindowLongPtr(hwnd, GWLP_WNDPROC, (LONG_PTR)HookedWndProc);
+    Logger::Warn("JavaHook: WndProc was replaced, reinstalled");
 }
 
 void JavaHook::Shutdown() {
     if (s_hwnd && s_originalWndProc) {
-        SetWindowLongPtr(s_hwnd, GWLP_WNDPROC, (LONG_PTR)s_originalWndProc);
+        if ((WNDPROC)GetWindowLongPtr(s_hwnd, GWLP_WNDPROC) == HookedWndProc)
+            SetWindowLongPtr(s_hwnd, GWLP_WNDPROC, (LONG_PTR)s_originalWndProc);
     }
+    s_hwnd = nullptr;
+    s_originalWndProc = nullptr;
 }
 
 WNDPROC JavaHook::GetOriginalWndProc() {
@@ -44,12 +73,17 @@ LRESULT CALLBACK JavaHook::HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
             case WM_MOUSEMOVE:
             case WM_MOUSEWHEEL:
             case WM_MOUSEHWHEEL:
+            case WM_INPUT:
             case WM_KEYDOWN:
             case WM_KEYUP:
             case WM_SYSKEYDOWN:
             case WM_SYSKEYUP:
             case WM_CHAR:
+            case WM_CAPTURECHANGED:
                 return 0; // Block message
+            case WM_SETCURSOR:
+                SetCursor(LoadCursor(nullptr, IDC_ARROW));
+                return TRUE;
         }
     }
     

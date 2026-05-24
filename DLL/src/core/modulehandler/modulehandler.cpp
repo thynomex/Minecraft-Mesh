@@ -1,6 +1,9 @@
 #include "modulehandler.h"
 #include "../utilities/keys.h"
 #include "../utilities/config.h"
+#include "../rendering/menu/menu.h"
+#include "../rendering/render_context.h"
+#include "../rendering/render_performance.h"
 
 std::vector<std::shared_ptr<ModuleBase>> ModuleManager::s_modules;
 
@@ -23,14 +26,15 @@ void ModuleManager::Shutdown() {
 }
 
 void ModuleManager::Update() {
+    bool menuVisible = GetMeshMenu().IsVisible();
     for (auto& module : s_modules) {
         // Check keybind
-        if (module->GetKeybind() != 0 && Keys::IsKeyJustPressed(module->GetKeybind())) {
+        if (!menuVisible && module->GetKeybind() != 0 && Keys::IsKeyJustPressed(module->GetKeybind())) {
             module->Toggle();
         }
         
         // Update enabled modules
-        if (module->IsEnabled()) {
+        if (!menuVisible && module->IsEnabled()) {
             module->OnUpdate();
         }
     }
@@ -40,6 +44,16 @@ void ModuleManager::RenderWorld() {
     for (auto& module : s_modules) {
         if (module->IsEnabled()) {
             module->OnWorldRender();
+        }
+    }
+}
+
+void ModuleManager::RenderWorld(const RenderFrameContext& context) {
+    for (auto& module : s_modules) {
+        if (module->IsEnabled()) {
+            double startMs = RenderPerformance::NowMs();
+            module->OnWorldRender(context);
+            RenderPerformance::AddModuleRender(module->GetName().c_str(), RenderPerformance::NowMs() - startMs, true);
         }
     }
 }

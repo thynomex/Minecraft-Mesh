@@ -6,6 +6,8 @@ public:
     Radar() : ModuleBase("Radar", "Shows nearby players", ModuleCategory::RENDER, 0) {}
 
     void OnRender() override;
+    void OnRender(const RenderFrameContext& context) override;
+    void ContributeSnapshotOptions(RenderSnapshotOptions& options) const override;
     void DrawSettings() override;
     nlohmann::json SaveSettings() const override;
     void LoadSettings(const nlohmann::json& settings) override;

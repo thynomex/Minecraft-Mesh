@@ -6,6 +6,7 @@ enum class ModuleCategory {
     MOVEMENT,
     RENDER,
     UTILITY,
+    PLAYERLIST,
     CONFIG
 };
 

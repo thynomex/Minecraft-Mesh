@@ -1,4 +1,8 @@
 #include "esp.h"
+#include "../../../../managers/antibot_manager.h"
+#include "../../../../managers/render_entity_snapshot_manager.h"
+#include "../../../../rendering/render_context.h"
+#include "../../../../rendering/world_render_batch.h"
 #include "../../../../sdk/strayCache.h"
 #include "../../../../java/java.h"
 #include "../../../../utilities/math/math.h"
@@ -72,6 +76,25 @@ struct ProjectedBounds {
     ImVec2 corners[8];
 };
 
+struct CachedEspOverlay {
+    ProjectedBounds bounds;
+    float health;
+    float maxHealth;
+};
+
+struct RenderProjection {
+    double model[16];
+    double projection[16];
+    GLint viewport[4];
+    double originX;
+    double originY;
+    double originZ;
+    bool valid;
+};
+
+static std::vector<CachedEspOverlay> g_espOverlayCache;
+static DWORD g_espOverlayCacheTick = 0;
+
 struct WorldPoint {
     double x;
     double y;
@@ -95,17 +118,37 @@ static ImU32 HealthColor(float ratio) {
     return IM_COL32(r, g, 95, 235);
 }
 
-static void HealthColorBytes(float ratio, GLubyte& r, GLubyte& g, GLubyte& b) {
-    ratio = ClampFloat(ratio, 0.0f, 1.0f);
-    r = (GLubyte)(235.0f * (1.0f - ratio) + 80.0f * ratio);
-    g = (GLubyte)(72.0f * (1.0f - ratio) + 230.0f * ratio);
-    b = 95;
-}
-
 static double Interpolate(double last, double current, float partial) {
     if (std::fabs(last) < 0.00001 && std::fabs(current) > 0.00001)
         return current;
     return last + (current - last) * (double)partial;
+}
+
+static bool LooksLikeZeroPosition(double x, double y, double z) {
+    return std::fabs(x) < 0.0001 && std::fabs(y) < 0.0001 && std::fabs(z) < 0.0001;
+}
+
+static void LogSuspiciousZeroPosition(const char* source, jobject localPlayer, double x, double y, double z) {
+    if (!localPlayer || !LooksLikeZeroPosition(x, y, z))
+        return;
+
+    double localX = Entity::GetPosX(localPlayer);
+    double localY = Entity::GetPosY(localPlayer);
+    double localZ = Entity::GetPosZ(localPlayer);
+    if (LooksLikeZeroPosition(localX, localY, localZ))
+        return;
+
+    static DWORD lastLog = 0;
+    DWORD now = GetTickCount();
+    if (now - lastLog < 3000)
+        return;
+
+    lastLog = now;
+    char buf[256];
+    snprintf(buf, sizeof(buf),
+        "ESP diagnostics: %s read player at 0,0,0 while local is %.1f,%.1f,%.1f - entity position mapping likely failed",
+        source, localX, localY, localZ);
+    Logger::Warn(buf);
 }
 
 static float InterpolateAngle(float last, float current, float partial) {
@@ -121,85 +164,7 @@ static float WrapAngle(float angle) {
     return angle;
 }
 
-static void WorldLine(double ax, double ay, double az, double bx, double by, double bz) {
-    glVertex3d(ax, ay, az);
-    glVertex3d(bx, by, bz);
-}
-
-static void DrawWorldBoxLines(double x, double y, double z, float width, float height,
-                              GLubyte r, GLubyte g, GLubyte b, GLubyte a, bool cornerMode) {
-    double half = MaxFloat(width * 0.52f, 0.34f);
-    double minX = x - half;
-    double maxX = x + half;
-    double minY = y + 0.02;
-    double maxY = y + height + 0.08;
-    double minZ = z - half;
-    double maxZ = z + half;
-    double lenX = (maxX - minX) * 0.34;
-    double lenY = (maxY - minY) * 0.18;
-    double lenZ = (maxZ - minZ) * 0.34;
-
-    glColor4ub(r, g, b, a);
-    glBegin(GL_LINES);
-    if (cornerMode) {
-        for (int ix = 0; ix < 2; ++ix) {
-            for (int iy = 0; iy < 2; ++iy) {
-                for (int iz = 0; iz < 2; ++iz) {
-                    double cx = ix ? maxX : minX;
-                    double cy = iy ? maxY : minY;
-                    double cz = iz ? maxZ : minZ;
-                    double dx = ix ? -lenX : lenX;
-                    double dy = iy ? -lenY : lenY;
-                    double dz = iz ? -lenZ : lenZ;
-                    WorldLine(cx, cy, cz, cx + dx, cy, cz);
-                    WorldLine(cx, cy, cz, cx, cy + dy, cz);
-                    WorldLine(cx, cy, cz, cx, cy, cz + dz);
-                }
-            }
-        }
-    } else {
-        WorldLine(minX, minY, minZ, maxX, minY, minZ);
-        WorldLine(maxX, minY, minZ, maxX, minY, maxZ);
-        WorldLine(maxX, minY, maxZ, minX, minY, maxZ);
-        WorldLine(minX, minY, maxZ, minX, minY, minZ);
-        WorldLine(minX, maxY, minZ, maxX, maxY, minZ);
-        WorldLine(maxX, maxY, minZ, maxX, maxY, maxZ);
-        WorldLine(maxX, maxY, maxZ, minX, maxY, maxZ);
-        WorldLine(minX, maxY, maxZ, minX, maxY, minZ);
-        WorldLine(minX, minY, minZ, minX, maxY, minZ);
-        WorldLine(maxX, minY, minZ, maxX, maxY, minZ);
-        WorldLine(maxX, minY, maxZ, maxX, maxY, maxZ);
-        WorldLine(minX, minY, maxZ, minX, maxY, maxZ);
-    }
-    glEnd();
-}
-
-static void DrawWorldHealth(double x, double y, double z, float width, float height,
-                            float health, float maxHealth) {
-    if (maxHealth <= 0.0f) maxHealth = 20.0f;
-    float ratio = ClampFloat(health / maxHealth, 0.0f, 1.0f);
-    double side = MaxFloat(width * 0.72f, 0.46f);
-    double barX = x - side;
-    double minY = y + 0.04;
-    double maxY = y + height + 0.04;
-    double fillY = minY + (maxY - minY) * ratio;
-
-    glLineWidth(4.5f);
-    glColor4ub(0, 0, 0, 190);
-    glBegin(GL_LINES);
-    WorldLine(barX, minY, z, barX, maxY, z);
-    glEnd();
-
-    GLubyte r, g, b;
-    HealthColorBytes(ratio, r, g, b);
-    glLineWidth(2.4f);
-    glColor4ub(r, g, b, 235);
-    glBegin(GL_LINES);
-    WorldLine(barX, minY, z, barX, fillY, z);
-    glEnd();
-}
-
-static void DrawWorldSkeletonLines(double x, double y, double z, float width, float height,
+static void DrawWorldSkeletonLines(WorldRenderBatch& batch, double x, double y, double z, float width, float height,
                                    float bodyYaw, float headYaw, float pitch,
                                    float limbSwing, float limbAmount, float swingProgress,
                                    bool sneaking, GLubyte r, GLubyte g, GLubyte b,
@@ -271,41 +236,21 @@ static void DrawWorldSkeletonLines(double x, double y, double z, float width, fl
     if (rFoot.y < footY) rFoot.y = footY;
 
     thickness = ClampFloat(thickness, 0.6f, 5.0f);
-    glLineWidth(thickness + 1.7f);
-    glColor4ub(0, 0, 0, 175);
-    glBegin(GL_LINES);
-    WorldLine(head.x, head.y, head.z, neck.x, neck.y, neck.z);
-    WorldLine(neck.x, neck.y, neck.z, chest.x, chest.y, chest.z);
-    WorldLine(chest.x, chest.y, chest.z, pelvis.x, pelvis.y, pelvis.z);
-    WorldLine(lShoulder.x, lShoulder.y, lShoulder.z, rShoulder.x, rShoulder.y, rShoulder.z);
-    WorldLine(lShoulder.x, lShoulder.y, lShoulder.z, lElbow.x, lElbow.y, lElbow.z);
-    WorldLine(lElbow.x, lElbow.y, lElbow.z, lHand.x, lHand.y, lHand.z);
-    WorldLine(rShoulder.x, rShoulder.y, rShoulder.z, rElbow.x, rElbow.y, rElbow.z);
-    WorldLine(rElbow.x, rElbow.y, rElbow.z, rHand.x, rHand.y, rHand.z);
-    WorldLine(lHip.x, lHip.y, lHip.z, rHip.x, rHip.y, rHip.z);
-    WorldLine(lHip.x, lHip.y, lHip.z, lKnee.x, lKnee.y, lKnee.z);
-    WorldLine(lKnee.x, lKnee.y, lKnee.z, lFoot.x, lFoot.y, lFoot.z);
-    WorldLine(rHip.x, rHip.y, rHip.z, rKnee.x, rKnee.y, rKnee.z);
-    WorldLine(rKnee.x, rKnee.y, rKnee.z, rFoot.x, rFoot.y, rFoot.z);
-    glEnd();
-
-    glLineWidth(thickness);
-    glColor4ub(r, g, b, 230);
-    glBegin(GL_LINES);
-    WorldLine(head.x, head.y, head.z, neck.x, neck.y, neck.z);
-    WorldLine(neck.x, neck.y, neck.z, chest.x, chest.y, chest.z);
-    WorldLine(chest.x, chest.y, chest.z, pelvis.x, pelvis.y, pelvis.z);
-    WorldLine(lShoulder.x, lShoulder.y, lShoulder.z, rShoulder.x, rShoulder.y, rShoulder.z);
-    WorldLine(lShoulder.x, lShoulder.y, lShoulder.z, lElbow.x, lElbow.y, lElbow.z);
-    WorldLine(lElbow.x, lElbow.y, lElbow.z, lHand.x, lHand.y, lHand.z);
-    WorldLine(rShoulder.x, rShoulder.y, rShoulder.z, rElbow.x, rElbow.y, rElbow.z);
-    WorldLine(rElbow.x, rElbow.y, rElbow.z, rHand.x, rHand.y, rHand.z);
-    WorldLine(lHip.x, lHip.y, lHip.z, rHip.x, rHip.y, rHip.z);
-    WorldLine(lHip.x, lHip.y, lHip.z, lKnee.x, lKnee.y, lKnee.z);
-    WorldLine(lKnee.x, lKnee.y, lKnee.z, lFoot.x, lFoot.y, lFoot.z);
-    WorldLine(rHip.x, rHip.y, rHip.z, rKnee.x, rKnee.y, rKnee.z);
-    WorldLine(rKnee.x, rKnee.y, rKnee.z, rFoot.x, rFoot.y, rFoot.z);
-    glEnd();
+    WorldPoint joints[][2] = {
+        { head, neck }, { neck, chest }, { chest, pelvis }, { lShoulder, rShoulder },
+        { lShoulder, lElbow }, { lElbow, lHand }, { rShoulder, rElbow }, { rElbow, rHand },
+        { lHip, rHip }, { lHip, lKnee }, { lKnee, lFoot }, { rHip, rKnee }, { rKnee, rFoot }
+    };
+    for (const auto& segment : joints) {
+        batch.AddLine({ segment[0].x, segment[0].y, segment[0].z },
+            { segment[1].x, segment[1].y, segment[1].z },
+            WorldColor{ 0, 0, 0, 175 }, thickness + 1.7f);
+    }
+    for (const auto& segment : joints) {
+        batch.AddLine({ segment[0].x, segment[0].y, segment[0].z },
+            { segment[1].x, segment[1].y, segment[1].z },
+            WorldColor{ r, g, b, 230 }, thickness);
+    }
 }
 
 static bool ProjectEntityBounds(double x, double y, double z, float width, float height, ProjectedBounds& out) {
@@ -345,6 +290,78 @@ static bool ProjectEntityBounds(double x, double y, double z, float width, float
     return true;
 }
 
+static bool ProjectRenderPoint(const RenderProjection& projection, double x, double y, double z, ImVec2& out) {
+    double in[4] = { x, y, z, 1.0 };
+    double mv[4] = {};
+    double clip[4] = {};
+
+    for (int i = 0; i < 4; ++i) {
+        mv[i] = in[0] * projection.model[0 * 4 + i] +
+                in[1] * projection.model[1 * 4 + i] +
+                in[2] * projection.model[2 * 4 + i] +
+                in[3] * projection.model[3 * 4 + i];
+    }
+
+    for (int i = 0; i < 4; ++i) {
+        clip[i] = mv[0] * projection.projection[0 * 4 + i] +
+                  mv[1] * projection.projection[1 * 4 + i] +
+                  mv[2] * projection.projection[2 * 4 + i] +
+                  mv[3] * projection.projection[3 * 4 + i];
+    }
+
+    if (clip[3] <= 0.05)
+        return false;
+
+    double ndcX = clip[0] / clip[3];
+    double ndcY = clip[1] / clip[3];
+    if (!std::isfinite(ndcX) || !std::isfinite(ndcY))
+        return false;
+
+    out.x = (float)(projection.viewport[0] + (1.0 + ndcX) * projection.viewport[2] * 0.5);
+    out.y = (float)(projection.viewport[1] + (1.0 - ndcY) * projection.viewport[3] * 0.5);
+    return true;
+}
+
+static bool ProjectEntityRenderBounds(const RenderProjection& projection,
+                                      double x, double y, double z,
+                                      float width, float height,
+                                      ProjectedBounds& out) {
+    float half = MaxFloat(width * 0.52f, 0.34f);
+    double minX = x - half;
+    double maxX = x + half;
+    double minY = y + 0.02;
+    double maxY = y + height + 0.08;
+    double minZ = z - half;
+    double maxZ = z + half;
+
+    double points[8][3] = {
+        { minX, minY, minZ }, { maxX, minY, minZ }, { maxX, minY, maxZ }, { minX, minY, maxZ },
+        { minX, maxY, minZ }, { maxX, maxY, minZ }, { maxX, maxY, maxZ }, { minX, maxY, maxZ }
+    };
+
+    float minSX = FLT_MAX, minSY = FLT_MAX;
+    float maxSX = -FLT_MAX, maxSY = -FLT_MAX;
+    for (int i = 0; i < 8; ++i) {
+        ImVec2 projected;
+        if (!ProjectRenderPoint(projection, points[i][0], points[i][1], points[i][2], projected))
+            return false;
+        out.corners[i] = projected;
+        minSX = projected.x < minSX ? projected.x : minSX;
+        minSY = projected.y < minSY ? projected.y : minSY;
+        maxSX = projected.x > maxSX ? projected.x : maxSX;
+        maxSY = projected.y > maxSY ? projected.y : maxSY;
+    }
+
+    if (!std::isfinite(minSX) || !std::isfinite(minSY) || !std::isfinite(maxSX) || !std::isfinite(maxSY))
+        return false;
+    if ((maxSY - minSY) < 8.0f || (maxSY - minSY) > 1000.0f)
+        return false;
+
+    out.min = ImVec2(minSX, minSY);
+    out.max = ImVec2(maxSX, maxSY);
+    return true;
+}
+
 static bool ProjectPoint(double x, double y, double z, ImVec2& out) {
     float sx, sy;
     if (!Math::WorldToScreen(x, y, z, sx, sy))
@@ -353,167 +370,117 @@ static bool ProjectPoint(double x, double y, double z, ImVec2& out) {
     return true;
 }
 
-void ESP::OnWorldRender() {
-    if (!m_show3DBoxes && !m_showSkeleton)
+void ESP::OnWorldRender(const RenderFrameContext& context) {
+    g_espOverlayCache.clear();
+    g_espOverlayCacheTick = 0;
+
+    if (!context.valid || (!m_show3DBoxes && !m_showSkeleton && !m_showBoxes && !m_showHealth))
         return;
 
-    double model[16], projection[16];
-    double originX, originY, originZ;
-    if (!Math::GetWorldRenderMatrices(model, projection) ||
-        !Math::GetRenderOrigin(originX, originY, originZ)) {
-        if (g_espWorldFrameCounter++ % 120 == 0)
-            Logger::Warn("ESP world render: missing world matrices/render origin");
-        return;
-    }
-
-    JNIEnv* env = Java::GetEnv();
-    if (!env || !StrayCache::entityPlayerClass)
+    RenderEntitySnapshotManager::Build(context);
+    const auto& players = RenderEntitySnapshotManager::Players();
+    if (players.empty())
         return;
 
-    jobject world = Minecraft::GetTheWorld();
-    if (!world)
-        return;
+    RenderProjection renderProjection{};
+    std::copy(context.model, context.model + 16, renderProjection.model);
+    std::copy(context.projection, context.projection + 16, renderProjection.projection);
+    std::copy(context.viewport, context.viewport + 4, renderProjection.viewport);
+    renderProjection.originX = context.originX;
+    renderProjection.originY = context.originY;
+    renderProjection.originZ = context.originZ;
+    renderProjection.valid = true;
+    g_espOverlayCache.reserve(players.size());
 
-    jobject entityList = World::GetLoadedEntityList(world);
-    if (!entityList) {
-        env->DeleteLocalRef(world);
-        return;
-    }
-
-    jclass listClass = env->FindClass("java/util/List");
-    jmethodID sizeMethod = listClass ? env->GetMethodID(listClass, "size", "()I") : nullptr;
-    jmethodID getMethod = listClass ? env->GetMethodID(listClass, "get", "(I)Ljava/lang/Object;") : nullptr;
-    if (!sizeMethod || !getMethod) {
-        if (env->ExceptionCheck()) env->ExceptionClear();
-        if (listClass) env->DeleteLocalRef(listClass);
-        env->DeleteLocalRef(entityList);
-        env->DeleteLocalRef(world);
-        return;
-    }
-
-    jobject localPlayer = Minecraft::GetThePlayer();
-    jint size = env->CallIntMethod(entityList, sizeMethod);
-    float partial = Minecraft::GetTimer();
-
-    glPushAttrib(GL_ALL_ATTRIB_BITS);
-    glMatrixMode(GL_PROJECTION);
-    glPushMatrix();
-    glLoadMatrixd(projection);
-    glMatrixMode(GL_MODELVIEW);
-    glPushMatrix();
-    glLoadMatrixd(model);
-
-    glDisable(GL_TEXTURE_2D);
-    glDisable(GL_CULL_FACE);
-    glDisable(GL_LIGHTING);
-    glDisable(GL_DEPTH_TEST);
-    glDepthMask(GL_FALSE);
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glEnable(GL_LINE_SMOOTH);
-    glHint(GL_LINE_SMOOTH_HINT, GL_NICEST);
-
+    WorldRenderBatch batch;
+    batch.Begin(context.model, context.projection);
     GLubyte r = (GLubyte)ClampFloat((float)m_colorR, 0.0f, 255.0f);
     GLubyte g = (GLubyte)ClampFloat((float)m_colorG, 0.0f, 255.0f);
     GLubyte b = (GLubyte)ClampFloat((float)m_colorB, 0.0f, 255.0f);
 
-    for (jint i = 0; i < size; ++i) {
-        jobject entity = env->CallObjectMethod(entityList, getMethod, i);
-        if (!entity)
+    for (const EntitySnapshot& entity : players) {
+        if (entity.bot || entity.dead)
             continue;
 
-        if (localPlayer && env->IsSameObject(entity, localPlayer)) {
-            env->DeleteLocalRef(entity);
+        double dx = entity.x - context.localX;
+        double dy = entity.y - context.localY;
+        double dz = entity.z - context.localZ;
+        double maxDistSq = (double)m_maxDistance * (double)m_maxDistance;
+        if (m_maxDistance > 0.0f && dx * dx + dy * dy + dz * dz > maxDistSq)
             continue;
-        }
 
-        if (!env->IsInstanceOf(entity, StrayCache::entityPlayerClass)) {
-            env->DeleteLocalRef(entity);
-            continue;
-        }
+        double renderX = Interpolate(entity.lastX, entity.x, context.partialTicks) - context.originX;
+        double renderY = Interpolate(entity.lastY, entity.y, context.partialTicks) - context.originY;
+        double renderZ = Interpolate(entity.lastZ, entity.z, context.partialTicks) - context.originZ;
+        float width = entity.width <= 0.01f ? 0.6f : entity.width;
+        float height = entity.height <= 0.01f ? 1.8f : entity.height;
 
-        double posX = Entity::GetPosX(entity);
-        double posY = Entity::GetPosY(entity);
-        double posZ = Entity::GetPosZ(entity);
-        if (localPlayer && m_maxDistance > 0.0f) {
-            double dist = Entity::GetDistanceTo(localPlayer, posX, posY, posZ);
-            if (dist > (double)m_maxDistance) {
-                env->DeleteLocalRef(entity);
-                continue;
+        if (m_showBoxes || m_showHealth) {
+            ProjectedBounds bounds;
+            if (ProjectEntityRenderBounds(renderProjection, renderX, renderY, renderZ, width, height, bounds)) {
+                CachedEspOverlay overlay{};
+                overlay.bounds = bounds;
+                overlay.health = entity.health;
+                overlay.maxHealth = entity.maxHealth;
+                g_espOverlayCache.push_back(overlay);
             }
         }
 
-        double renderX = Interpolate(Entity::GetLastTickPosX(entity), posX, partial) - originX;
-        double renderY = Interpolate(Entity::GetLastTickPosY(entity), posY, partial) - originY;
-        double renderZ = Interpolate(Entity::GetLastTickPosZ(entity), posZ, partial) - originZ;
-
-        float width = Entity::GetWidth(entity);
-        float height = Entity::GetHeight(entity);
-        if (width <= 0.01f) width = 0.6f;
-        if (height <= 0.01f) height = 1.8f;
-
         if (m_show3DBoxes) {
-            glLineWidth(m_boxThickness + 3.2f);
-            DrawWorldBoxLines(renderX, renderY, renderZ, width, height, r, g, b, 45, m_cornerMode);
-            glLineWidth(m_boxThickness);
-            DrawWorldBoxLines(renderX, renderY, renderZ, width, height, r, g, b, 215, m_cornerMode);
+            double half = MaxFloat(width * 0.52f, 0.34f);
+            batch.AddBox(renderX - half, renderY + 0.02, renderZ - half,
+                half * 2.0, height + 0.06, half * 2.0,
+                WorldColor{ r, g, b, 45 }, m_boxThickness + 3.2f, m_cornerMode);
+            batch.AddBox(renderX - half, renderY + 0.02, renderZ - half,
+                half * 2.0, height + 0.06, half * 2.0,
+                WorldColor{ r, g, b, 215 }, m_boxThickness, m_cornerMode);
         }
-
-        if (m_showSkeleton) {
-            float bodyYawNow = EntityLivingBase::GetRenderYawOffset(entity);
-            if (std::fabs(bodyYawNow) < 0.001f)
-                bodyYawNow = Entity::GetRotationYaw(entity);
-            float bodyYaw = InterpolateAngle(
-                EntityLivingBase::GetPrevRenderYawOffset(entity),
-                bodyYawNow,
-                partial);
-
-            float headYawNow = EntityLivingBase::GetRotationYawHead(entity);
-            if (std::fabs(headYawNow) < 0.001f)
-                headYawNow = bodyYaw;
-            float headYaw = InterpolateAngle(
-                EntityLivingBase::GetPrevRotationYawHead(entity),
-                headYawNow,
-                partial);
-
-            float limbAmount = (float)Interpolate(
-                EntityLivingBase::GetPrevLimbSwingAmount(entity),
-                EntityLivingBase::GetLimbSwingAmount(entity),
-                partial);
-
-            DrawWorldSkeletonLines(renderX, renderY, renderZ, width, height,
-                bodyYaw,
-                headYaw,
-                Entity::GetRotationPitch(entity),
-                EntityLivingBase::GetLimbSwing(entity),
-                limbAmount,
-                EntityLivingBase::GetSwingProgress(entity, partial),
-                Entity::IsSneaking(entity),
-                r, g, b,
-                m_skeletonThickness);
-        }
-
-        env->DeleteLocalRef(entity);
     }
 
-    glMatrixMode(GL_MODELVIEW);
-    glPopMatrix();
-    glMatrixMode(GL_PROJECTION);
-    glPopMatrix();
-    glMatrixMode(GL_MODELVIEW);
-    glPopAttrib();
+    if (m_showSkeleton) {
+        for (const EntitySnapshot& entity : players) {
+            if (entity.bot || entity.dead)
+                continue;
+            double dx = entity.x - context.localX;
+            double dy = entity.y - context.localY;
+            double dz = entity.z - context.localZ;
+            double maxDistSq = (double)m_maxDistance * (double)m_maxDistance;
+            if (m_maxDistance > 0.0f && dx * dx + dy * dy + dz * dz > maxDistSq)
+                continue;
 
-    if (localPlayer) env->DeleteLocalRef(localPlayer);
-    env->DeleteLocalRef(listClass);
-    env->DeleteLocalRef(entityList);
-    env->DeleteLocalRef(world);
-
-    if (g_espWorldFrameCounter++ % 180 == 0) {
-        char buf[128];
-        snprintf(buf, sizeof(buf), "ESP world render: native OpenGL pass active, entities=%d", (int)size);
-        Logger::Info(buf);
+            double renderX = Interpolate(entity.lastX, entity.x, context.partialTicks) - context.originX;
+            double renderY = Interpolate(entity.lastY, entity.y, context.partialTicks) - context.originY;
+            double renderZ = Interpolate(entity.lastZ, entity.z, context.partialTicks) - context.originZ;
+            float width = entity.width <= 0.01f ? 0.6f : entity.width;
+            float height = entity.height <= 0.01f ? 1.8f : entity.height;
+            float bodyYawNow = std::fabs(entity.bodyYaw) < 0.001f ? entity.yaw : entity.bodyYaw;
+            float bodyYaw = InterpolateAngle(entity.prevBodyYaw, bodyYawNow, context.partialTicks);
+            float headYawNow = std::fabs(entity.headYaw) < 0.001f ? bodyYaw : entity.headYaw;
+            float headYaw = InterpolateAngle(entity.prevHeadYaw, headYawNow, context.partialTicks);
+            float limbAmount = (float)Interpolate(entity.prevLimbSwingAmount, entity.limbSwingAmount, context.partialTicks);
+            DrawWorldSkeletonLines(batch, renderX, renderY, renderZ, width, height,
+                bodyYaw, headYaw, entity.pitch, entity.limbSwing, limbAmount, entity.swingProgress,
+                entity.sneaking, r, g, b, m_skeletonThickness);
+        }
     }
+
+    batch.Flush();
+    g_espOverlayCacheTick = GetTickCount();
 }
+
+void ESP::OnWorldRender() {
+}
+
+void ESP::ContributeSnapshotOptions(RenderSnapshotOptions& options) const {
+    if (!IsEnabled())
+        return;
+    if (!m_show3DBoxes && !m_showSkeleton && !m_showBoxes && !m_showHealth)
+        return;
+    options.players = true;
+    options.playerHealth = options.playerHealth || m_showHealth;
+    options.playerSkeleton = options.playerSkeleton || m_showSkeleton;
+}
+
 
 static void DrawLineOutlined(ImDrawList* draw, const ImVec2& a, const ImVec2& b, ImU32 color, float thickness) {
     draw->AddLine(a, b, IM_COL32(0, 0, 0, 185), thickness + 1.4f);
@@ -673,128 +640,22 @@ static void DrawProjectedSkeleton(const ProjectedBounds& bounds, int colorR, int
     DrawLineOutlined(draw, rKnee, rFoot, core, t);
 }
 
-void ESP::OnRender() {
-    JNIEnv* env = Java::GetEnv();
-    if (!env) {
-        if (g_espFrameCounter++ % 60 == 0)
-            Logger::Error("ESP: JNIEnv is null");
+void ESP::OnRender(const RenderFrameContext&) {
+    DWORD now = GetTickCount();
+    if (!g_espOverlayCache.empty() && now - g_espOverlayCacheTick <= 100) {
+        for (const CachedEspOverlay& overlay : g_espOverlayCache) {
+            if (m_showBoxes)
+                DrawProjected2DBox(overlay.bounds, IM_COL32(m_colorR, m_colorG, m_colorB, 180), m_boxThickness, m_cornerMode);
+            if (m_showHealth)
+                DrawProjectedHealthBar(overlay.bounds, overlay.health, overlay.maxHealth, m_dottedHealth);
+        }
         return;
     }
-    
-    if (!StrayCache::worldClass) {
-        if (g_espFrameCounter++ % 60 == 0)
-            Logger::Error("ESP: worldClass is null");
-        return;
-    }
-    
-    // Get world and entity list
-    jobject world = Minecraft::GetTheWorld();
-    if (!world) {
-        if (g_espFrameCounter++ % 60 == 0)
-            Logger::Warn("ESP: World is null (not in game?)");
-        return;
-    }
-    
-    jobject entityList = World::GetLoadedEntityList(world);
-    if (!entityList) {
-        if (g_espFrameCounter++ % 60 == 0)
-            Logger::Error("ESP: Entity list is null (method/field mapping failed)");
-        env->DeleteLocalRef(world);
-        return;
-    }
-    
-    // Get list size and iterate
-    jclass listClass = env->FindClass("java/util/List");
-    jmethodID sizeMethod = env->GetMethodID(listClass, "size", "()I");
-    jmethodID getMethod = env->GetMethodID(listClass, "get", "(I)Ljava/lang/Object;");
-    
-    jint size = env->CallIntMethod(entityList, sizeMethod);
-    g_espEntitiesFound = size;
-    
-    int playersFound = 0;
-    g_espEntitiesDrawn = 0;
-    jobject localPlayer = Minecraft::GetThePlayer();
-    
-    for (jint i = 0; i < size; i++) {
-        jobject entity = env->CallObjectMethod(entityList, getMethod, i);
-        if (!entity) continue;
-        
-        // Skip if it's the local player
-        if (localPlayer && env->IsSameObject(entity, localPlayer)) {
-            env->DeleteLocalRef(entity);
-            continue;
-        }
-        
-        // Check if entity is a player
-        if (!StrayCache::entityPlayerClass) {
-            if (g_espFrameCounter % 60 == 0)
-                Logger::Error("ESP: entityPlayerClass is null");
-            env->DeleteLocalRef(entity);
-            continue;
-        }
-        
-        if (!env->IsInstanceOf(entity, StrayCache::entityPlayerClass)) {
-            env->DeleteLocalRef(entity);
-            continue;
-        }
-        
-        playersFound++;
-        
-        // Get entity position
-        double posX = Entity::GetPosX(entity);
-        double posY = Entity::GetPosY(entity);
-        double posZ = Entity::GetPosZ(entity);
-        if (localPlayer && m_maxDistance > 0.0f) {
-            double dist = Entity::GetDistanceTo(localPlayer, posX, posY, posZ);
-            if (dist > (double)m_maxDistance) {
-                env->DeleteLocalRef(entity);
-                continue;
-            }
-        }
-        
-        // Log first player found each second
-        if (playersFound == 1 && g_espFrameCounter++ % 60 == 0) {
-            char buf[128];
-            snprintf(buf, sizeof(buf), "ESP: Player at %.1f, %.1f, %.1f", posX, posY, posZ);
-            Logger::Info(buf);
-        }
-        
-        // Get entity dimensions
-        float width = Entity::GetWidth(entity);
-        float height = Entity::GetHeight(entity);
-        
-        float health = EntityLivingBase::GetHealth(entity);
-        float maxHealth = EntityLivingBase::GetMaxHealth(entity);
-        ProjectedBounds bounds;
-        bool hasBounds = ProjectEntityBounds(posX, posY, posZ, width, height, bounds);
-        
-        // Draw ESP based on settings
-        // 3D boxes and skeleton render in the native world pass.
-        // Health stays in screen space so it is always on the left of the box.
-        if (hasBounds && m_showBoxes) {
-            DrawProjected2DBox(bounds, IM_COL32(m_colorR, m_colorG, m_colorB, 180), m_boxThickness, m_cornerMode);
-        }
-        if (hasBounds && m_showHealth) {
-            DrawProjectedHealthBar(bounds, health, maxHealth, m_dottedHealth);
-        }
-        g_espEntitiesDrawn++;
-        
-        env->DeleteLocalRef(entity);
-    }
-    
-    // Log summary every 60 frames
-    if (g_espFrameCounter % 60 == 0) {
-        char buf[128];
-        snprintf(buf, sizeof(buf), "ESP Summary: %d entities total, %d players drawn", g_espEntitiesFound, g_espEntitiesDrawn);
-        Logger::Info(buf);
-    }
-    g_espFrameCounter++;
-    
-    if (localPlayer) env->DeleteLocalRef(localPlayer);
-    env->DeleteLocalRef(entityList);
-    env->DeleteLocalRef(listClass);
-    env->DeleteLocalRef(world);
 }
+
+void ESP::OnRender() {
+}
+
 
 void ESP::DrawBoxESP(double x, double y, double z, float width, float height) {
     float feetX, feetY;

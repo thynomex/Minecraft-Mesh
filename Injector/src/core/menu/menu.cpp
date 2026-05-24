@@ -136,14 +136,25 @@ void Menu::DrawProcessList(float width) {
                 selected ? Col(155, 231, 183) : Col(78, 88, 85)
             );
 
-            std::string pidStr = "PID: " + std::to_string(g_processes[i].pid);
+            // Display window title prominently, PID secondary
+            std::string displayText = g_processes[i].windowTitle;
+            if (displayText.empty() || displayText == "(no window)") {
+                displayText = g_processes[i].name;
+            }
+            
+            // Truncate long titles
+            if (displayText.length() > 45) {
+                displayText = displayText.substr(0, 42) + "...";
+            }
+            
+            std::string pidStr = g_processes[i].clientType + " | PID: " + std::to_string(g_processes[i].pid);
             ImVec2 nameSize = ImGui::CalcTextSize(g_processes[i].name.c_str());
             ImVec2 pidSize = ImGui::CalcTextSize(pidStr.c_str());
             float textY = rowMin.y + (rowH - nameSize.y) * 0.5f - 1.0f;
 
             rowDraw->AddText(ImVec2(rowMin.x + 25.0f, textY),
                 selected ? Col(236, 248, 242) : Col(178, 190, 185),
-                g_processes[i].name.c_str());
+                displayText.c_str());
             rowDraw->AddText(ImVec2(rowMin.x + rowW - pidSize.x - 12.0f, textY),
                 Col(118, 132, 127),
                 pidStr.c_str());
@@ -282,6 +293,44 @@ void Menu::Render() {
     ImGui::PopStyleVar();
     
     float width = ImGui::GetContentRegionAvail().x;
+    
+    // Auto-scan every 3 seconds for new Minecraft processes
+    float currentTime = (float)ImGui::GetTime();
+    if (currentTime - g_lastScanTime > 3.0f) {
+        auto newProcs = ProcessScanner::FindMinecraftProcesses();
+        
+        // Only update if something changed
+        bool changed = (newProcs.size() != g_processes.size());
+        if (!changed) {
+            for (size_t i = 0; i < newProcs.size(); i++) {
+                if (newProcs[i].pid != g_processes[i].pid) {
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        
+        if (changed) {
+            DWORD oldSelectedPid = (g_selectedProcess >= 0 && g_selectedProcess < (int)g_processes.size()) 
+                ? g_processes[g_selectedProcess].pid : 0;
+            
+            g_processes = newProcs;
+            g_selectedProcess = -1;
+            
+            // Try to re-select the same process if it still exists
+            if (oldSelectedPid > 0) {
+                for (size_t i = 0; i < g_processes.size(); i++) {
+                    if (g_processes[i].pid == oldSelectedPid) {
+                        g_selectedProcess = (int)i;
+                        break;
+                    }
+                }
+            }
+            
+            g_status = "Auto-scan: " + std::to_string(g_processes.size()) + " process(es) found";
+        }
+        g_lastScanTime = currentTime;
+    }
     
     DrawHeader(width);
     DrawProcessList(width);

@@ -1,5 +1,10 @@
 #include "nametags.h"
 #include "../../../../java/java.h"
+#include "../../../../managers/antibot_manager.h"
+#include "../../../../managers/friends_manager.h"
+#include "../../../../managers/render_entity_snapshot_manager.h"
+#include "../../../../managers/target_manager.h"
+#include "../../../../rendering/render_context.h"
 #include "../../../../sdk/strayCache.h"
 #include "../../../../sdk/net/minecraft/client/Minecraft.h"
 #include "../../../../sdk/net/minecraft/entity/Entity.h"
@@ -8,62 +13,154 @@
 #include "../../../../utilities/math/math.h"
 #include "../../../../utilities/logger.h"
 #include "imgui.h"
+#include <Windows.h>
+#include <gl/GL.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <vector>
 
-static jmethodID FindNameMethod(JNIEnv* env, jclass runtimeClass, jclass fallbackClass) {
-    const char* names[] = { "getName", "func_70005_c_" };
-    for (const char* name : names) {
-        jmethodID method = env->GetMethodID(runtimeClass, name, "()Ljava/lang/String;");
-        if (method) return method;
-        if (env->ExceptionCheck()) env->ExceptionClear();
+struct RenderProjection {
+    double model[16];
+    double projection[16];
+    GLint viewport[4];
+    double originX;
+    double originY;
+    double originZ;
+    bool valid;
+};
 
-        if (fallbackClass) {
-            method = env->GetMethodID(fallbackClass, name, "()Ljava/lang/String;");
-            if (method) return method;
-            if (env->ExceptionCheck()) env->ExceptionClear();
-        }
-    }
-    return nullptr;
-}
+struct CachedNametagOverlay {
+    ImVec2 screen;
+    char label[160] = {};
+    float health;
+    float maxHealth;
+    bool showHealth;
+    bool friendState;
+    bool markedTarget;
+};
 
-static std::string StripMinecraftFormatting(const char* text) {
-    std::string out;
-    if (!text) return out;
-
-    for (const char* p = text; *p; ++p) {
-        unsigned char c = (unsigned char)*p;
-        if (c == 0xC2 && (unsigned char)*(p + 1) == 0xA7) {
-            p += (*(p + 2) ? 2 : 1);
-            continue;
-        }
-
-        if ((*p == '&' || (unsigned char)*p == 0xA7) && *(p + 1)) {
-            char code = *(p + 1);
-            bool isCode = (code >= '0' && code <= '9') ||
-                          (code >= 'a' && code <= 'f') ||
-                          (code >= 'A' && code <= 'F') ||
-                          code == 'k' || code == 'K' || code == 'l' || code == 'L' ||
-                          code == 'm' || code == 'M' || code == 'n' || code == 'N' ||
-                          code == 'o' || code == 'O' || code == 'r' || code == 'R';
-            if (isCode) {
-                ++p;
-                continue;
-            }
-        }
-
-        out.push_back(*p);
-    }
-
-    return out;
-}
+static std::vector<CachedNametagOverlay> g_nametagOverlayCache;
+static DWORD g_nametagOverlayCacheTick = 0;
 
 static float ClampFloat(float value, float minValue, float maxValue) {
     if (value < minValue) return minValue;
     if (value > maxValue) return maxValue;
     return value;
+}
+
+static double Interpolate(double last, double current, float partial) {
+    if (std::fabs(last) < 0.00001 && std::fabs(current) > 0.00001)
+        return current;
+    return last + (current - last) * (double)partial;
+}
+
+static bool ProjectRenderPoint(const RenderProjection& projection, double x, double y, double z, ImVec2& out) {
+    double in[4] = { x, y, z, 1.0 };
+    double mv[4] = {};
+    double clip[4] = {};
+
+    for (int i = 0; i < 4; ++i) {
+        mv[i] = in[0] * projection.model[0 * 4 + i] +
+                in[1] * projection.model[1 * 4 + i] +
+                in[2] * projection.model[2 * 4 + i] +
+                in[3] * projection.model[3 * 4 + i];
+    }
+
+    for (int i = 0; i < 4; ++i) {
+        clip[i] = mv[0] * projection.projection[0 * 4 + i] +
+                  mv[1] * projection.projection[1 * 4 + i] +
+                  mv[2] * projection.projection[2 * 4 + i] +
+                  mv[3] * projection.projection[3 * 4 + i];
+    }
+
+    if (clip[3] <= 0.05)
+        return false;
+
+    double ndcX = clip[0] / clip[3];
+    double ndcY = clip[1] / clip[3];
+    if (!std::isfinite(ndcX) || !std::isfinite(ndcY))
+        return false;
+
+    out.x = (float)(projection.viewport[0] + (1.0 + ndcX) * projection.viewport[2] * 0.5);
+    out.y = (float)(projection.viewport[1] + (1.0 - ndcY) * projection.viewport[3] * 0.5);
+    return true;
+}
+
+static bool ProjectNametagAnchor(const RenderProjection& projection,
+                                 double x, double y, double z,
+                                 float height, float yOffset,
+                                 ImVec2& out) {
+    return ProjectRenderPoint(projection, x, y + height + yOffset, z, out);
+}
+
+void Nametags::OnWorldRender(const RenderFrameContext& context) {
+    g_nametagOverlayCache.clear();
+    g_nametagOverlayCacheTick = 0;
+    if (!context.valid)
+        return;
+
+    RenderEntitySnapshotManager::Build(context);
+    const auto& players = RenderEntitySnapshotManager::Players();
+    if (players.empty())
+        return;
+
+    RenderProjection renderProjection{};
+    std::copy(context.model, context.model + 16, renderProjection.model);
+    std::copy(context.projection, context.projection + 16, renderProjection.projection);
+    std::copy(context.viewport, context.viewport + 4, renderProjection.viewport);
+    renderProjection.originX = context.originX;
+    renderProjection.originY = context.originY;
+    renderProjection.originZ = context.originZ;
+    renderProjection.valid = true;
+    g_nametagOverlayCache.reserve(players.size());
+
+    for (const EntitySnapshot& entity : players) {
+        if (entity.bot || entity.dead)
+            continue;
+        double dx = entity.x - context.localX;
+        double dy = entity.y - context.localY;
+        double dz = entity.z - context.localZ;
+        double distSq = dx * dx + dy * dy + dz * dz;
+        if (m_maxDistance > 0.0f && distSq > (double)m_maxDistance * (double)m_maxDistance)
+            continue;
+
+        double renderX = Interpolate(entity.lastX, entity.x, context.partialTicks) - context.originX;
+        double renderY = Interpolate(entity.lastY, entity.y, context.partialTicks) - context.originY;
+        double renderZ = Interpolate(entity.lastZ, entity.z, context.partialTicks) - context.originZ;
+        ImVec2 screen;
+        float height = entity.height <= 0.01f ? 1.8f : entity.height;
+        if (!ProjectNametagAnchor(renderProjection, renderX, renderY, renderZ, height, m_yOffset, screen))
+            continue;
+
+        const char* friendPrefix = entity.friendPlayer ? "[F] " : "";
+        const char* targetPrefix = entity.markedTarget ? "[TARGET] " : "";
+        double dist = m_showDistance ? std::sqrt(distSq) : 0.0;
+
+        CachedNametagOverlay cached{};
+        cached.screen = screen;
+        if (m_showHealth && m_showDistance)
+            snprintf(cached.label, sizeof(cached.label), "%s%s%s  %.0f HP  %.0fm",
+                targetPrefix, friendPrefix, entity.name.c_str(), entity.health, dist);
+        else if (m_showHealth)
+            snprintf(cached.label, sizeof(cached.label), "%s%s%s  %.0f HP",
+                targetPrefix, friendPrefix, entity.name.c_str(), entity.health);
+        else if (m_showDistance)
+            snprintf(cached.label, sizeof(cached.label), "%s%s%s  %.0fm",
+                targetPrefix, friendPrefix, entity.name.c_str(), dist);
+        else
+            snprintf(cached.label, sizeof(cached.label), "%s%s%s",
+                targetPrefix, friendPrefix, entity.name.c_str());
+        cached.health = entity.health;
+        cached.maxHealth = entity.maxHealth;
+        cached.showHealth = m_showHealth;
+        cached.friendState = entity.friendPlayer;
+        cached.markedTarget = entity.markedTarget;
+        g_nametagOverlayCache.push_back(cached);
+    }
+
+    g_nametagOverlayCacheTick = GetTickCount();
 }
 
 static ImU32 HealthTextColor(float health, float maxHealth) {
@@ -74,127 +171,61 @@ static ImU32 HealthTextColor(float health, float maxHealth) {
     return IM_COL32(255, 90, 95, 245);
 }
 
-void Nametags::OnRender() {
-    JNIEnv* env = Java::GetEnv();
-    if (!env || !StrayCache::entityPlayerClass)
-        return;
-
-    jobject world = Minecraft::GetTheWorld();
-    jobject localPlayer = Minecraft::GetThePlayer();
-    if (!world || !localPlayer) {
-        if (world) env->DeleteLocalRef(world);
-        if (localPlayer) env->DeleteLocalRef(localPlayer);
-        return;
-    }
-
-    jobject entityList = World::GetLoadedEntityList(world);
-    if (!entityList) {
-        env->DeleteLocalRef(localPlayer);
-        env->DeleteLocalRef(world);
-        return;
-    }
-
-    jclass listClass = env->FindClass("java/util/List");
-    jmethodID sizeMethod = listClass ? env->GetMethodID(listClass, "size", "()I") : nullptr;
-    jmethodID getMethod = listClass ? env->GetMethodID(listClass, "get", "(I)Ljava/lang/Object;") : nullptr;
-    if (!sizeMethod || !getMethod) {
-        if (env->ExceptionCheck()) env->ExceptionClear();
-        if (listClass) env->DeleteLocalRef(listClass);
-        env->DeleteLocalRef(entityList);
-        env->DeleteLocalRef(localPlayer);
-        env->DeleteLocalRef(world);
-        return;
-    }
-
-    ImDrawList* draw = ImGui::GetBackgroundDrawList();
-    ImFont* font = ImGui::GetFont();
-    float fontSize = ImGui::GetFontSize() * ClampFloat(m_scale, 0.7f, 1.8f);
-    jint count = env->CallIntMethod(entityList, sizeMethod);
-
-    for (jint i = 0; i < count; ++i) {
-        jobject entity = env->CallObjectMethod(entityList, getMethod, i);
-        if (!entity)
-            continue;
-
-        if (env->IsSameObject(entity, localPlayer) ||
-            !env->IsInstanceOf(entity, StrayCache::entityPlayerClass)) {
-            env->DeleteLocalRef(entity);
-            continue;
-        }
-
-        double posX = Entity::GetPosX(entity);
-        double posY = Entity::GetPosY(entity);
-        double posZ = Entity::GetPosZ(entity);
-        double dist = Entity::GetDistanceTo(localPlayer, posX, posY, posZ);
-        if (m_maxDistance > 0.0f && dist > (double)m_maxDistance) {
-            env->DeleteLocalRef(entity);
-            continue;
-        }
-
-        float height = Entity::GetHeight(entity);
-        if (height <= 0.01f) height = 1.8f;
-
-        float screenX, screenY;
-        if (!Math::WorldToScreen(posX, posY + height + m_yOffset, posZ, screenX, screenY)) {
-            env->DeleteLocalRef(entity);
-            continue;
-        }
-
-        std::string name = "Unknown";
-        jclass runtimeClass = env->GetObjectClass(entity);
-        jmethodID nameMethod = FindNameMethod(env, runtimeClass, StrayCache::entityPlayerClass);
-        if (nameMethod) {
-            jstring rawName = (jstring)env->CallObjectMethod(entity, nameMethod);
-            if (env->ExceptionCheck()) {
-                env->ExceptionClear();
-                rawName = nullptr;
-            }
-            if (rawName) {
-                const char* chars = env->GetStringUTFChars(rawName, nullptr);
-                name = StripMinecraftFormatting(chars);
-                env->ReleaseStringUTFChars(rawName, chars);
-                env->DeleteLocalRef(rawName);
-            }
-        }
-        if (runtimeClass) env->DeleteLocalRef(runtimeClass);
-        if (name.empty()) name = "Unknown";
-
-        float health = EntityLivingBase::GetHealth(entity);
-        float maxHealth = EntityLivingBase::GetMaxHealth(entity);
-        char label[160];
-        if (m_showHealth && m_showDistance) {
-            snprintf(label, sizeof(label), "%s  %.0f HP  %.0fm", name.c_str(), health, dist);
-        } else if (m_showHealth) {
-            snprintf(label, sizeof(label), "%s  %.0f HP", name.c_str(), health);
-        } else if (m_showDistance) {
-            snprintf(label, sizeof(label), "%s  %.0fm", name.c_str(), dist);
-        } else {
-            snprintf(label, sizeof(label), "%s", name.c_str());
-        }
-
-        ImVec2 baseSize = ImGui::CalcTextSize(label);
-        ImVec2 textSize(baseSize.x * (fontSize / ImGui::GetFontSize()), baseSize.y * (fontSize / ImGui::GetFontSize()));
-        ImVec2 pos(screenX - textSize.x * 0.5f, screenY - textSize.y);
-        if (m_background) {
-            draw->AddRectFilled(ImVec2(pos.x - 5.0f, pos.y - 3.0f),
-                ImVec2(pos.x + textSize.x + 5.0f, pos.y + textSize.y + 3.0f),
-                IM_COL32(5, 8, 8, 170), 4.0f);
-            draw->AddRect(ImVec2(pos.x - 5.0f, pos.y - 3.0f),
-                ImVec2(pos.x + textSize.x + 5.0f, pos.y + textSize.y + 3.0f),
-                IM_COL32(155, 231, 183, 80), 4.0f, 0, 1.0f);
-        }
-
-        draw->AddText(font, fontSize, ImVec2(pos.x + 1.0f, pos.y + 1.0f), IM_COL32(0, 0, 0, 180), label);
-        draw->AddText(font, fontSize, pos, m_showHealth ? HealthTextColor(health, maxHealth) : IM_COL32(235, 255, 244, 245), label);
-
-        env->DeleteLocalRef(entity);
-    }
-
-    env->DeleteLocalRef(listClass);
-    env->DeleteLocalRef(entityList);
-    env->DeleteLocalRef(localPlayer);
-    env->DeleteLocalRef(world);
+void Nametags::OnWorldRender() {
 }
+
+void Nametags::ContributeSnapshotOptions(RenderSnapshotOptions& options) const {
+    if (!IsEnabled())
+        return;
+    options.players = true;
+    options.playerNames = true;
+    options.playerFriendTarget = true;
+    options.playerHealth = options.playerHealth || m_showHealth;
+}
+
+
+void Nametags::OnRender(const RenderFrameContext&) {
+    DWORD now = GetTickCount();
+    if (!g_nametagOverlayCache.empty() && now - g_nametagOverlayCacheTick <= 100) {
+        ImDrawList* draw = ImGui::GetBackgroundDrawList();
+        ImFont* font = ImGui::GetFont();
+        float fontSize = ImGui::GetFontSize() * ClampFloat(m_scale, 0.7f, 1.8f);
+        float fontScale = fontSize / ImGui::GetFontSize();
+
+        for (const CachedNametagOverlay& cached : g_nametagOverlayCache) {
+            const char* label = cached.label;
+            ImVec2 baseSize = ImGui::CalcTextSize(label);
+            ImVec2 textSize(baseSize.x * fontScale, baseSize.y * fontScale);
+            ImVec2 pos(cached.screen.x - textSize.x * 0.5f, cached.screen.y - textSize.y);
+            if (m_background) {
+                draw->AddRectFilled(ImVec2(pos.x - 5.0f, pos.y - 3.0f),
+                    ImVec2(pos.x + textSize.x + 5.0f, pos.y + textSize.y + 3.0f),
+                    cached.markedTarget ? IM_COL32(35, 8, 8, 190) : IM_COL32(5, 8, 8, 170), 4.0f);
+                if (cached.markedTarget) {
+                    draw->AddRect(ImVec2(pos.x - 9.0f, pos.y - 7.0f),
+                        ImVec2(pos.x + textSize.x + 9.0f, pos.y + textSize.y + 7.0f),
+                        IM_COL32(255, 80, 80, 135), 6.0f, 0, 2.0f);
+                }
+                draw->AddRect(ImVec2(pos.x - 5.0f, pos.y - 3.0f),
+                    ImVec2(pos.x + textSize.x + 5.0f, pos.y + textSize.y + 3.0f),
+                    cached.markedTarget ? IM_COL32(255, 90, 90, 150) :
+                    cached.friendState ? IM_COL32(90, 190, 255, 130) : IM_COL32(155, 231, 183, 80), 4.0f, 0, 1.0f);
+            }
+
+            draw->AddText(font, fontSize, ImVec2(pos.x + 1.0f, pos.y + 1.0f), IM_COL32(0, 0, 0, 180), label);
+            draw->AddText(font, fontSize, pos,
+                cached.markedTarget ? IM_COL32(255, 105, 105, 255) :
+                cached.friendState ? IM_COL32(120, 200, 255, 255) :
+                cached.showHealth ? HealthTextColor(cached.health, cached.maxHealth) : IM_COL32(235, 255, 244, 245),
+                label);
+        }
+        return;
+    }
+}
+
+void Nametags::OnRender() {
+}
+
 
 void Nametags::DrawSettings() {
     ImGui::Checkbox("Show Health", &m_showHealth);

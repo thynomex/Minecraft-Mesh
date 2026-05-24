@@ -153,6 +153,42 @@ jobject Minecraft::GetGameSettings() {
     return env->GetObjectField(mc, cachedField);
 }
 
+jobject Minecraft::GetObjectMouseOver() {
+    JNIEnv* env = Java::GetEnv();
+    if (!env) return nullptr;
+
+    jobject mc = GetInstance();
+    if (!mc || !StrayCache::minecraftClass) return nullptr;
+
+    static jfieldID cachedField = nullptr;
+    static bool resolved = false;
+    if (!resolved) {
+        const char* names[] = { "field_71476_x", "objectMouseOver", "s" };
+        const char* sigs[] = {
+            "Lauh;",
+            "Lnet/minecraft/util/MovingObjectPosition;",
+            "Ljava/lang/Object;"
+        };
+        for (const char* name : names) {
+            for (const char* sig : sigs) {
+                cachedField = env->GetFieldID(StrayCache::minecraftClass, name, sig);
+                if (cachedField) break;
+                if (env->ExceptionCheck()) env->ExceptionClear();
+            }
+            if (cachedField) break;
+        }
+        resolved = true;
+    }
+
+    if (!cachedField) return nullptr;
+    jobject value = env->GetObjectField(mc, cachedField);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return nullptr;
+    }
+    return value;
+}
+
 bool Minecraft::HasCurrentScreen() {
     JNIEnv* env = Java::GetEnv();
     if (!env) return false;
@@ -178,6 +214,104 @@ bool Minecraft::HasCurrentScreen() {
     if (screen) env->DeleteLocalRef(screen);
     if (env->ExceptionCheck()) env->ExceptionClear();
     return hasScreen;
+}
+
+bool Minecraft::SetInGameFocus(bool focused) {
+    JNIEnv* env = Java::GetEnv();
+    if (!env) return false;
+
+    jobject mc = GetInstance();
+    if (!mc || !StrayCache::minecraftClass) return false;
+
+    static jfieldID focusField = nullptr;
+    static bool resolved = false;
+    if (!resolved) {
+        const char* names[] = { "field_71415_G", "inGameHasFocus", "aw", "aF" };
+        for (const char* name : names) {
+            focusField = env->GetFieldID(StrayCache::minecraftClass, name, "Z");
+            if (focusField) break;
+            if (env->ExceptionCheck()) env->ExceptionClear();
+        }
+        resolved = true;
+    }
+
+    if (focusField) {
+        env->SetBooleanField(mc, focusField, focused ? JNI_TRUE : JNI_FALSE);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            return false;
+        }
+    }
+
+    jclass mouseClass = StrayCache::FindClass(env, "org/lwjgl/input/Mouse");
+    jmethodID setGrabbed = mouseClass
+        ? env->GetStaticMethodID(mouseClass, "setGrabbed", "(Z)V")
+        : nullptr;
+    if (setGrabbed) {
+        env->CallStaticVoidMethod(mouseClass, setGrabbed, focused ? JNI_TRUE : JNI_FALSE);
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    } else if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+    }
+    if (mouseClass) env->DeleteLocalRef(mouseClass);
+
+    return focusField || setGrabbed;
+}
+
+bool Minecraft::IsPlayerUsingItem() {
+    JNIEnv* env = Java::GetEnv();
+    if (!env) return false;
+
+    jobject player = GetThePlayer();
+    if (!player) return false;
+
+    jclass playerClass = env->GetObjectClass(player);
+    static jmethodID isUsingItemMethod = nullptr;
+    static bool isUsingItemResolved = false;
+    if (!isUsingItemResolved) {
+        const char* methodNames[] = { "func_71057_bx", "isUsingItem", "bx", "bF" };
+        for (const char* name : methodNames) {
+            isUsingItemMethod = env->GetMethodID(playerClass, name, "()Z");
+            if (isUsingItemMethod) break;
+            if (env->ExceptionCheck()) env->ExceptionClear();
+        }
+        isUsingItemResolved = true;
+    }
+
+    if (isUsingItemMethod) {
+        jboolean usingItem = env->CallBooleanMethod(player, isUsingItemMethod);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            usingItem = JNI_FALSE;
+        }
+        env->DeleteLocalRef(playerClass);
+        env->DeleteLocalRef(player);
+        return usingItem == JNI_TRUE;
+    }
+
+    static jfieldID itemInUseField = nullptr;
+    static bool itemInUseResolved = false;
+    if (!itemInUseResolved) {
+        const char* fieldNames[] = { "field_71074_e", "itemInUse", "f", "e" };
+        for (const char* name : fieldNames) {
+            itemInUseField = env->GetFieldID(playerClass, name, "Lzx;");
+            if (itemInUseField) break;
+            if (env->ExceptionCheck()) env->ExceptionClear();
+        }
+        itemInUseResolved = true;
+    }
+
+    bool usingItem = false;
+    if (itemInUseField) {
+        jobject itemInUse = env->GetObjectField(player, itemInUseField);
+        usingItem = itemInUse != nullptr;
+        if (itemInUse) env->DeleteLocalRef(itemInUse);
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    }
+
+    env->DeleteLocalRef(playerClass);
+    env->DeleteLocalRef(player);
+    return usingItem;
 }
 
 static std::string NormalizeServerBase(std::string address) {
@@ -403,12 +537,62 @@ float Minecraft::GetTimer() {
     return partial;
 }
 
-void Minecraft::SetRightClickDelay(int delay) {
+bool Minecraft::SetRightClickDelay(int delay) {
     JNIEnv* env = Java::GetEnv();
-    if (!env || !StrayCache::mcInstance) return;
+    if (!env) return false;
     
-    jfieldID field = env->GetFieldID(StrayCache::minecraftClass, "ap", "I"); // rightClickDelayTimer
-    if (!field) return;
+    jobject mc = GetInstance();
+    if (!mc || !StrayCache::minecraftClass) return false;
+
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (delay < 0) delay = 0;
+    if (delay > 4) delay = 4;
     
-    env->SetIntField(StrayCache::mcInstance, field, delay);
+    // Try multiple possible field names for rightClickDelayTimer
+    // In 1.8.9 MCP: field_71467_ac, obfuscated varies by client
+    static jfieldID cachedField = nullptr;
+    static bool resolved = false;
+    static bool loggedSuccess = false;
+    
+    if (!resolved) {
+        const char* names[] = {
+            "field_71467_ac",
+            "rightClickDelayTimer",
+            "rightClickDelay",
+            "ac",
+            "ap",
+            "ao",
+            "an"
+        };
+        for (const char* name : names) {
+            cachedField = env->GetFieldID(StrayCache::minecraftClass, name, "I");
+            if (cachedField) {
+                Logger::Info((std::string("Cached rightClickDelayTimer field: ") + name).c_str());
+                break;
+            }
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+            }
+        }
+        resolved = true;
+        if (!cachedField) {
+            Logger::Error("Failed to resolve rightClickDelayTimer field");
+        }
+    }
+    
+    if (cachedField) {
+        env->SetIntField(mc, cachedField, delay);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            cachedField = nullptr;
+            resolved = false;
+            return false;
+        }
+        if (!loggedSuccess) {
+            Logger::Info("FastPlace: rightClickDelayTimer control active");
+            loggedSuccess = true;
+        }
+        return true;
+    }
+    return false;
 }

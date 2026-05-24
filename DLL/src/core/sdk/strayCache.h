@@ -19,6 +19,7 @@ struct StrayCache {
     static jobject mcInstance;
     
     static jclass FindClass(JNIEnv* env, const char* name);
+    static jobject GetClassLoader(JNIEnv* env);
     static void Init(JNIEnv* env);
     static void Cleanup(JNIEnv* env);
 };

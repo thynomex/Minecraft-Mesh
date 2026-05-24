@@ -6,9 +6,13 @@
 #include "../modulehandler/modulehandler.h"
 #include "../utilities/logger.h"
 #include "../utilities/math/math.h"
+#include "render_performance.h"
+#include "notification_manager.h"
 #include "../sdk/strayCache.h"
 #include "../sdk/sdk.h"
 #include "../sdk/net/minecraft/client/Minecraft.h"
+#include "../sdk/net/minecraft/entity/Entity.h"
+#include "render_context.h"
 #include "imgui.h"
 #include "backends/imgui_impl_opengl3.h"
 #include "backends/imgui_impl_win32.h"
@@ -25,9 +29,49 @@ typedef void(APIENTRY* glOrtho_t)(GLdouble, GLdouble, GLdouble, GLdouble, GLdoub
 glOrtho_t o_glOrtho = nullptr;
 
 static bool g_imguiInitialized = false;
-static HWND g_minecraftWindow = nullptr;
 static int g_frameCount = 0;
 static HDC g_lastHDC = nullptr;
+
+static RenderFrameContext BuildRenderFrameContext() {
+    RenderFrameContext ctx{};
+    ctx.tick = GetTickCount();
+    ctx.frameId = g_frameCount;
+    ctx.env = Java::GetEnv();
+    if (!ctx.env)
+        return ctx;
+
+    ctx.world = Minecraft::GetTheWorld();
+    ctx.localPlayer = Minecraft::GetThePlayer();
+    if (!ctx.world || !ctx.localPlayer)
+        return ctx;
+
+    ctx.partialTicks = Minecraft::GetTimer();
+    ctx.localX = Entity::GetPosX(ctx.localPlayer);
+    ctx.localY = Entity::GetPosY(ctx.localPlayer);
+    ctx.localZ = Entity::GetPosZ(ctx.localPlayer);
+    ctx.localEyeY = ctx.localY + Entity::GetEyeHeight(ctx.localPlayer);
+    ctx.localYaw = Entity::GetRotationYaw(ctx.localPlayer);
+    ctx.localPitch = Entity::GetRotationPitch(ctx.localPlayer);
+
+    bool matrices = Math::GetWorldRenderMatrices(ctx.model, ctx.projection) &&
+        Math::GetRenderOrigin(ctx.originX, ctx.originY, ctx.originZ);
+    glGetIntegerv(GL_VIEWPORT, ctx.viewport);
+    ctx.valid = matrices && ctx.viewport[2] > 0 && ctx.viewport[3] > 0;
+    return ctx;
+}
+
+static void CleanupRenderFrameContext(RenderFrameContext& ctx) {
+    if (!ctx.env)
+        return;
+    if (ctx.localPlayer) {
+        ctx.env->DeleteLocalRef(ctx.localPlayer);
+        ctx.localPlayer = nullptr;
+    }
+    if (ctx.world) {
+        ctx.env->DeleteLocalRef(ctx.world);
+        ctx.world = nullptr;
+    }
+}
 
 void APIENTRY Hooked_glOrtho(GLdouble left, GLdouble right, GLdouble bottom, GLdouble top, GLdouble zNear, GLdouble zFar) {
     // Minecraft switches from world rendering into overlay/GUI with z 1000..3000.
@@ -48,7 +92,7 @@ static void ReinitImGui(HWND newHwnd) {
         // Don't destroy context — we'll recreate on same context
     }
     
-    g_minecraftWindow = newHwnd;
+    UIRendering::g_gameHwnd = newHwnd;
     
     if (!g_imguiInitialized) {
         IMGUI_CHECKVERSION();
@@ -94,7 +138,7 @@ static void ReinitImGui(HWND newHwnd) {
     style.FramePadding = ImVec2(8, 5);
     style.ItemSpacing = ImVec2(8, 6);
     
-    ImGui_ImplWin32_Init(g_minecraftWindow);
+    ImGui_ImplWin32_Init(UIRendering::g_gameHwnd);
     ImGui_ImplOpenGL3_Init("#version 130");
     
     // Reload fonts and textures
@@ -103,7 +147,7 @@ static void ReinitImGui(HWND newHwnd) {
     
     // Re-hook WndProc for new window
     JavaHook::Shutdown();
-    JavaHook::Init(g_minecraftWindow);
+    JavaHook::Init(UIRendering::g_gameHwnd);
     
     g_imguiInitialized = true;
     Logger::Success("ImGui reinitialized successfully");
@@ -113,8 +157,8 @@ BOOL APIENTRY Hooked_wglSwapBuffers(HDC hdc) {
     HWND currentHwnd = WindowFromDC(hdc);
     
     // Detect if the window or DC has changed (fullscreen toggle creates a new window/DC)
-    if (currentHwnd && currentHwnd != g_minecraftWindow) {
-        if (g_minecraftWindow) {
+    if (currentHwnd && currentHwnd != UIRendering::g_gameHwnd) {
+        if (UIRendering::g_gameHwnd) {
             Logger::Info("Window handle changed — likely fullscreen toggle");
         } else {
             Logger::Info("Got Minecraft window via wglSwapBuffers HDC");
@@ -130,7 +174,7 @@ BOOL APIENTRY Hooked_wglSwapBuffers(HDC hdc) {
         glGetIntegerv(GL_VIEWPORT, viewport);
         if (viewport[2] == 0 && viewport[3] == 0) {
             Logger::Warn("OpenGL context appears invalid — reinitializing");
-            ReinitImGui(currentHwnd ? currentHwnd : g_minecraftWindow);
+            ReinitImGui(currentHwnd ? currentHwnd : UIRendering::g_gameHwnd);
         }
     }
     g_lastHDC = hdc;
@@ -138,10 +182,12 @@ BOOL APIENTRY Hooked_wglSwapBuffers(HDC hdc) {
     if (g_imguiInitialized) {
         g_frameCount++;
 
+        RenderFrameContext frameContext = BuildRenderFrameContext();
+
         // Draw world-attached ESP before ImGui. Some Forge/Feather builds do not
         // hit the vanilla glOrtho(1000, 3000) boundary, so SwapBuffers is the
         // reliable frame point and modules load the game's ActiveRenderInfo matrices.
-        ModuleManager::RenderWorld();
+        ModuleManager::RenderWorld(frameContext);
         
         // Retry getting Minecraft instance using SDK discovery
         if (!StrayCache::mcInstance && g_frameCount % 60 == 0) {
@@ -160,6 +206,22 @@ BOOL APIENTRY Hooked_wglSwapBuffers(HDC hdc) {
         bool menuVisible = GetMeshMenu().IsVisible();
         bool minecraftGuiOpen = Minecraft::HasCurrentScreen();
         io.MouseDrawCursor = menuVisible;
+        JavaHook::EnsureInstalled(UIRendering::g_gameHwnd);
+
+        static bool lastGameFocusReleased = false;
+        if (menuVisible) {
+            ClipCursor(nullptr);
+            ReleaseCapture();
+            if (!lastGameFocusReleased) {
+                Minecraft::SetInGameFocus(false);
+                lastGameFocusReleased = true;
+                Logger::Info("Menu input: released Minecraft mouse focus");
+            }
+        } else if (lastGameFocusReleased && !minecraftGuiOpen) {
+            Minecraft::SetInGameFocus(true);
+            lastGameFocusReleased = false;
+            Logger::Info("Menu input: restored Minecraft mouse focus");
+        }
         
         // Hide/show Windows cursor
         static bool lastCursorState = false;
@@ -168,7 +230,7 @@ BOOL APIENTRY Hooked_wglSwapBuffers(HDC hdc) {
             CURSORINFO ci = { sizeof(CURSORINFO) };
             if (GetCursorInfo(&ci)) {
                 if (shouldShowCursor && !(ci.flags & CURSOR_SHOWING)) {
-                    ShowCursor(TRUE);
+                    while (ShowCursor(TRUE) < 0);
                 } else if (!shouldShowCursor && (ci.flags & CURSOR_SHOWING)) {
                     while (ShowCursor(FALSE) >= 0);
                 }
@@ -180,12 +242,13 @@ BOOL APIENTRY Hooked_wglSwapBuffers(HDC hdc) {
         ImGui_ImplWin32_NewFrame();
         ImGui::NewFrame();
         
-        UIRendering::Render();
+        UIRendering::Render(frameContext);
 
         ModuleManager::Update();
         
         ImGui::Render();
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+        CleanupRenderFrameContext(frameContext);
     }
     
     return o_wglSwapBuffers(hdc);
@@ -259,6 +322,11 @@ void UIRendering::Shutdown() {
 #include "menu/menu.h"
 
 void UIRendering::Render() {
+    RenderFrameContext empty{};
+    Render(empty);
+}
+
+void UIRendering::Render(const RenderFrameContext& context) {
     // Play intro animation on first inject
     Intro& intro = GetIntroAnim();
     if (!intro.IsDone()) {
@@ -276,7 +344,11 @@ void UIRendering::Render() {
     auto& modules = ModuleManager::GetModules();
     for (auto& mod : modules) {
         if (mod->IsEnabled()) {
-            mod->OnRender();
+            double startMs = RenderPerformance::NowMs();
+            mod->OnRender(context);
+            RenderPerformance::AddModuleRender(mod->GetName().c_str(), RenderPerformance::NowMs() - startMs, false);
         }
     }
+    NotificationManager::Render();
+    RenderPerformance::LogIfDue();
 }

@@ -1,6 +1,7 @@
 #pragma once
 #include "imgui.h"
 #include <map>
+#include <string>
 
 class Menu {
 public:
@@ -25,8 +26,8 @@ public:
     
 private:
     bool m_visible = false;
-    int m_activeTab = 2;  // 0=Combat, 1=Movement, 2=Visuals, 3=Misc, 4=Config
-    int m_selectedModule = -1; // Index of selected module for settings panel
+    int m_activeTab = 2;  // 0=Combat, 1=Movement, 2=Visuals, 3=Misc, 4=Playerlist, 5=Config
+    std::string m_selectedModuleName;
     
     void DrawTabs();
     void Tab(const char* icon, const char* label, int id);
