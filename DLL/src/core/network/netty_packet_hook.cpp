@@ -2,6 +2,7 @@
 #include "netty_packet_hook_class.h"
 #include "../java/java.h"
 #include "../sdk/strayCache.h"
+#include "../sdk/mapping_resolver.h"
 #include "../sdk/net/minecraft/client/Minecraft.h"
 #include "../utilities/logger.h"
 #include <jni.h>
@@ -40,13 +41,7 @@ jboolean JNICALL ShouldDelay(JNIEnv* env, jclass, jobject packet) {
     if (!objectClass)
         return JNI_FALSE;
 
-    jclass classClass = env->FindClass("java/lang/Class");
-    jmethodID getName = classClass ? env->GetMethodID(classClass, "getName", "()Ljava/lang/String;") : nullptr;
-    jstring rawName = getName ? (jstring)env->CallObjectMethod(objectClass, getName) : nullptr;
-    std::string name = ToString(env, rawName);
-
-    if (rawName) env->DeleteLocalRef(rawName);
-    if (classClass) env->DeleteLocalRef(classClass);
+    std::string name = MappingResolver::ClassName(env, objectClass);
     env->DeleteLocalRef(objectClass);
     ClearJni(env);
 
@@ -125,7 +120,7 @@ jobject GetFieldObject(JNIEnv* env, jobject owner, const char* name, const char*
     if (!clazz)
         return nullptr;
 
-    jfieldID field = env->GetFieldID(clazz, name, sig);
+    jfieldID field = MappingResolver::Field(env, clazz, { name }, sig);
     jobject value = nullptr;
     if (field && !env->ExceptionCheck())
         value = env->GetObjectField(owner, field);
@@ -134,101 +129,18 @@ jobject GetFieldObject(JNIEnv* env, jobject owner, const char* name, const char*
     return value;
 }
 
-jobject FindAssignableField(JNIEnv* env, jobject owner, const char* targetClassName) {
-    if (!env || !owner || !targetClassName)
-        return nullptr;
-
-    jclass targetClass = StrayCache::FindClass(env, targetClassName);
-    if (!targetClass)
-        return nullptr;
-
-    jclass classClass = env->FindClass("java/lang/Class");
-    jclass fieldClass = env->FindClass("java/lang/reflect/Field");
-    if (!classClass || !fieldClass) {
-        ClearJni(env);
-        if (classClass) env->DeleteLocalRef(classClass);
-        if (fieldClass) env->DeleteLocalRef(fieldClass);
-        env->DeleteLocalRef(targetClass);
-        return nullptr;
-    }
-
-    jclass ownerClass = env->GetObjectClass(owner);
-    jmethodID getDeclaredFields = env->GetMethodID(classClass, "getDeclaredFields", "()[Ljava/lang/reflect/Field;");
-    jmethodID getSuperclass = env->GetMethodID(classClass, "getSuperclass", "()Ljava/lang/Class;");
-    jmethodID setAccessible = env->GetMethodID(fieldClass, "setAccessible", "(Z)V");
-    jmethodID getType = env->GetMethodID(fieldClass, "getType", "()Ljava/lang/Class;");
-    jmethodID getField = env->GetMethodID(fieldClass, "get", "(Ljava/lang/Object;)Ljava/lang/Object;");
-
-    jobject result = nullptr;
-    jclass currentClass = ownerClass;
-    while (currentClass && !result) {
-        jobjectArray fields = getDeclaredFields
-            ? (jobjectArray)env->CallObjectMethod(currentClass, getDeclaredFields)
-            : nullptr;
-        if (env->ExceptionCheck()) {
-            ClearJni(env);
-            fields = nullptr;
-        }
-        if (!fields)
-            break;
-
-        jsize count = env->GetArrayLength(fields);
-        for (jsize i = 0; i < count && !result; ++i) {
-            jobject field = env->GetObjectArrayElement(fields, i);
-            if (!field) continue;
-
-            jclass type = (jclass)env->CallObjectMethod(field, getType);
-            if (type && env->IsAssignableFrom(type, targetClass)) {
-                env->CallVoidMethod(field, setAccessible, JNI_TRUE);
-                result = env->CallObjectMethod(field, getField, owner);
-                if (env->ExceptionCheck()) {
-                    ClearJni(env);
-                    result = nullptr;
-                }
-            }
-            if (type) env->DeleteLocalRef(type);
-            env->DeleteLocalRef(field);
-        }
-
-        env->DeleteLocalRef(fields);
-
-        if (!result && getSuperclass) {
-            jclass nextClass = (jclass)env->CallObjectMethod(currentClass, getSuperclass);
-            ClearJni(env);
-            if (currentClass != ownerClass)
-                env->DeleteLocalRef(currentClass);
-            currentClass = nextClass;
-        } else {
-            break;
-        }
-    }
-    ClearJni(env);
-
-    if (currentClass && currentClass != ownerClass) env->DeleteLocalRef(currentClass);
-    if (ownerClass) env->DeleteLocalRef(ownerClass);
-    env->DeleteLocalRef(fieldClass);
-    env->DeleteLocalRef(classClass);
-    env->DeleteLocalRef(targetClass);
-    return result;
-}
-
 jobject GetNetworkManager(JNIEnv* env) {
     jobject player = Minecraft::GetThePlayer();
     if (!player) {
         jobject mc = Minecraft::GetInstance();
         if (!mc)
             return nullptr;
-        jobject networkManager = FindAssignableField(env, mc, "ek");
-        if (!networkManager)
-            networkManager = FindAssignableField(env, mc, "net/minecraft/network/NetworkManager");
-        return networkManager;
+        return MappingResolver::FindAssignableField(env, mc, McClassId::NetworkManager);
     }
 
     jobject netHandler = GetFieldObject(env, player, "a", "Lbcy;");
     if (!netHandler)
-        netHandler = FindAssignableField(env, player, "bcy");
-    if (!netHandler)
-        netHandler = FindAssignableField(env, player, "net/minecraft/client/network/NetHandlerPlayClient");
+        netHandler = MappingResolver::FindAssignableField(env, player, McClassId::NetHandlerPlayClient);
 
     env->DeleteLocalRef(player);
     if (!netHandler)
@@ -236,17 +148,13 @@ jobject GetNetworkManager(JNIEnv* env) {
 
     jobject networkManager = GetFieldObject(env, netHandler, "c", "Lek;");
     if (!networkManager)
-        networkManager = FindAssignableField(env, netHandler, "ek");
-    if (!networkManager)
-        networkManager = FindAssignableField(env, netHandler, "net/minecraft/network/NetworkManager");
+        networkManager = MappingResolver::FindAssignableField(env, netHandler, McClassId::NetworkManager);
 
     env->DeleteLocalRef(netHandler);
     if (!networkManager) {
         jobject mc = Minecraft::GetInstance();
         if (mc) {
-            networkManager = FindAssignableField(env, mc, "ek");
-            if (!networkManager)
-                networkManager = FindAssignableField(env, mc, "net/minecraft/network/NetworkManager");
+            networkManager = MappingResolver::FindAssignableField(env, mc, McClassId::NetworkManager);
         }
     }
     return networkManager;
@@ -255,7 +163,7 @@ jobject GetNetworkManager(JNIEnv* env) {
 jobject GetChannel(JNIEnv* env, jobject networkManager) {
     jobject channel = GetFieldObject(env, networkManager, "k", "Lio/netty/channel/Channel;");
     if (!channel)
-        channel = FindAssignableField(env, networkManager, "io/netty/channel/Channel");
+        channel = MappingResolver::FindAssignableField(env, networkManager, McClassId::NettyChannel);
     return channel;
 }
 

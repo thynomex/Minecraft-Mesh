@@ -1,30 +1,38 @@
 #include "EntityPlayerSP.h"
 #include "../../../../../java/java.h"
 #include "../../../../strayCache.h"
+#include "../../../../mapping_resolver.h"
 
 static jmethodID FindPlayerMethod(JNIEnv* env, const char* const* names, int count, const char* sig) {
+    jclass classes[] = {
+        MappingResolver::ResolveClass(env, McClassId::EntityPlayerSP),
+        MappingResolver::ResolveClass(env, McClassId::EntityLivingBase),
+        MappingResolver::ResolveClass(env, McClassId::Entity),
+        StrayCache::entityPlayerSPClass,
+        StrayCache::entityLivingBaseClass,
+        StrayCache::entityClass
+    };
     for (int i = 0; i < count; ++i) {
-        jmethodID method = env->GetMethodID(StrayCache::entityPlayerSPClass, names[i], sig);
-        if (method) return method;
-        if (env->ExceptionCheck()) env->ExceptionClear();
-    }
-
-    for (int i = 0; i < count; ++i) {
-        jmethodID method = env->GetMethodID(StrayCache::entityLivingBaseClass, names[i], sig);
-        if (method) return method;
-        if (env->ExceptionCheck()) env->ExceptionClear();
+        for (jclass clazz : classes) {
+            jmethodID method = MappingResolver::Method(env, clazz, { names[i] }, sig);
+            if (method) return method;
+        }
     }
     return nullptr;
 }
 
 static jfieldID FindMovementField(JNIEnv* env, const char* const* names, int count) {
-    jclass classes[] = { StrayCache::entityPlayerSPClass, StrayCache::entityLivingBaseClass };
+    jclass classes[] = {
+        MappingResolver::ResolveClass(env, McClassId::EntityPlayerSP),
+        MappingResolver::ResolveClass(env, McClassId::EntityLivingBase),
+        StrayCache::entityPlayerSPClass,
+        StrayCache::entityLivingBaseClass
+    };
     for (jclass clazz : classes) {
         if (!clazz) continue;
         for (int i = 0; i < count; ++i) {
-            jfieldID field = env->GetFieldID(clazz, names[i], "F");
+            jfieldID field = MappingResolver::Field(env, clazz, { names[i] }, "F");
             if (field) return field;
-            if (env->ExceptionCheck()) env->ExceptionClear();
         }
     }
     return nullptr;

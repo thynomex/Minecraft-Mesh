@@ -21,6 +21,8 @@ private:
     bool m_fireballs = true;
     bool m_pearls = true;
     bool m_arrows = false;
+    bool m_throwables = true;
+    bool m_fishingRods = true;
     bool m_labels = true;
     int m_color[4] = {255, 92, 92, 235};
 };

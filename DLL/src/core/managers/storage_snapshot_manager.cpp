@@ -1,5 +1,6 @@
 #include "storage_snapshot_manager.h"
 #include "../sdk/strayCache.h"
+#include "../sdk/mapping_resolver.h"
 #include "../sdk/net/minecraft/world/World.h"
 #include "../rendering/render_performance.h"
 #include "../utilities/item_utils.h"
@@ -34,7 +35,7 @@ void ClearJni(JNIEnv* env) {
 
 jmethodID FindMethod(JNIEnv* env, jclass cls, const char* const* names, int count, const char* sig) {
     for (int i = 0; env && cls && i < count; ++i) {
-        jmethodID method = env->GetMethodID(cls, names[i], sig);
+        jmethodID method = MappingResolver::Method(env, cls, { names[i] }, sig);
         if (method) return method;
         ClearJni(env);
     }
@@ -54,6 +55,15 @@ jclass CacheClassAny(JNIEnv* env, jclass& target, std::initializer_list<const ch
         ClearJni(env);
     }
     return nullptr;
+}
+
+jclass CacheClassId(JNIEnv* env, jclass& target, McClassId id) {
+    if (target || !env)
+        return target;
+    jclass resolved = MappingResolver::ResolveClass(env, id);
+    if (resolved)
+        target = (jclass)env->NewGlobalRef(resolved);
+    return target;
 }
 
 std::string Lower(std::string s) {
@@ -77,9 +87,8 @@ jobject TilePos(JNIEnv* env, jobject tile) {
         const char* sigs[] = { "()Lcj;", "()Lnet/minecraft/util/BlockPos;" };
         for (const char* name : posMethods) {
             for (const char* sig : sigs) {
-                g_tileGetPos = cls ? env->GetMethodID(cls, name, sig) : nullptr;
+                g_tileGetPos = MappingResolver::Method(env, cls, { name }, sig);
                 if (g_tileGetPos) break;
-                ClearJni(env);
             }
             if (g_tileGetPos) break;
         }
@@ -102,9 +111,8 @@ std::string BlockNameAt(JNIEnv* env, jobject world, jobject pos) {
         };
         for (const char* name : stateMethods) {
             for (const char* sig : sigs) {
-                g_worldGetBlockState = cls ? env->GetMethodID(cls, name, sig) : nullptr;
+                g_worldGetBlockState = MappingResolver::Method(env, cls, { name }, sig);
                 if (g_worldGetBlockState) break;
-                ClearJni(env);
             }
             if (g_worldGetBlockState) break;
         }
@@ -120,9 +128,8 @@ std::string BlockNameAt(JNIEnv* env, jobject world, jobject pos) {
         const char* sigs[] = { "()Lafh;", "()Lnet/minecraft/block/Block;" };
         for (const char* name : blockMethods) {
             for (const char* sig : sigs) {
-                g_stateGetBlock = cls ? env->GetMethodID(cls, name, sig) : nullptr;
+                g_stateGetBlock = MappingResolver::Method(env, cls, { name }, sig);
                 if (g_stateGetBlock) break;
-                ClearJni(env);
             }
             if (g_stateGetBlock) break;
         }
@@ -207,19 +214,19 @@ void StorageSnapshotManager::Update(const RenderFrameContext& context) {
     if (!tiles)
         return;
     if (!g_listSize) {
-        jclass listClass = env->FindClass("java/util/List");
-        g_listSize = listClass ? env->GetMethodID(listClass, "size", "()I") : nullptr;
-        g_listGet = listClass ? env->GetMethodID(listClass, "get", "(I)Ljava/lang/Object;") : nullptr;
+        jclass listClass = StrayCache::listClass ? StrayCache::listClass : StrayCache::FindClass(env, "java/util/List");
+        g_listSize = MappingResolver::Method(env, listClass, { "size" }, "()I");
+        g_listGet = MappingResolver::Method(env, listClass, { "get" }, "(I)Ljava/lang/Object;");
         ClearJni(env);
-        if (listClass) env->DeleteLocalRef(listClass);
+        if (listClass && listClass != StrayCache::listClass) env->DeleteLocalRef(listClass);
     }
     if (!g_listSize || !g_listGet) {
         env->DeleteLocalRef(tiles);
         return;
     }
 
-    CacheClassAny(env, g_tileChestClass, { "net/minecraft/tileentity/TileEntityChest", "aor", "aov" });
-    CacheClassAny(env, g_tileEnderChestClass, { "net/minecraft/tileentity/TileEntityEnderChest", "aov", "aow" });
+    CacheClassId(env, g_tileChestClass, McClassId::TileEntityChest);
+    CacheClassId(env, g_tileEnderChestClass, McClassId::TileEntityEnderChest);
     const char* xNames[] = { "func_177958_n", "getX", "n" };
     const char* yNames[] = { "func_177956_o", "getY", "o" };
     const char* zNames[] = { "func_177952_p", "getZ", "p" };

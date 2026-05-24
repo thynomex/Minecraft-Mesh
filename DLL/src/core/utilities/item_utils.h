@@ -1,5 +1,6 @@
 #pragma once
 #include "../java/java.h"
+#include "../sdk/mapping_resolver.h"
 #include "../sdk/net/minecraft/client/Minecraft.h"
 #include <algorithm>
 #include <cctype>
@@ -16,7 +17,7 @@ public:
     static std::string JavaToString(JNIEnv* env, jobject obj) {
         if (!env || !obj) return "";
         jclass cls = env->GetObjectClass(obj);
-        jmethodID toString = cls ? env->GetMethodID(cls, "toString", "()Ljava/lang/String;") : nullptr;
+        jmethodID toString = MappingResolver::Method(env, cls, { "toString" }, "()Ljava/lang/String;");
         jstring raw = toString ? (jstring)env->CallObjectMethod(obj, toString) : nullptr;
         Clear(env);
         std::string out;
@@ -36,9 +37,8 @@ public:
         const char* names[] = { "func_82833_r", "getDisplayName", "q" };
         jmethodID method = nullptr;
         for (const char* name : names) {
-            method = cls ? env->GetMethodID(cls, name, "()Ljava/lang/String;") : nullptr;
+            method = MappingResolver::Method(env, cls, { name }, "()Ljava/lang/String;");
             if (method) break;
-            Clear(env);
         }
 
         std::string out;
@@ -58,23 +58,15 @@ public:
 
     static jobject GetInventory(JNIEnv* env, jobject player) {
         if (!env || !player) return nullptr;
-        jclass cls = env->GetObjectClass(player);
         const char* names[] = { "field_71071_by", "inventory", "bi", "bm" };
-        const char* sigs[] = { "Lwm;", "Lnet/minecraft/entity/player/InventoryPlayer;", "Ljava/lang/Object;" };
         for (const char* name : names) {
-            for (const char* sig : sigs) {
-                jfieldID field = env->GetFieldID(cls, name, sig);
-                if (!field) {
-                    Clear(env);
-                    continue;
-                }
-                jobject inv = env->GetObjectField(player, field);
-                Clear(env);
-                env->DeleteLocalRef(cls);
+            jobject inv = MappingResolver::GetObjectFieldAny(env, player, { name }, McClassId::InventoryPlayer);
+            if (inv)
                 return inv;
-            }
         }
-        env->DeleteLocalRef(cls);
+        jobject inv = MappingResolver::FindAssignableField(env, player, McClassId::InventoryPlayer);
+        if (inv)
+            return inv;
         return nullptr;
     }
 
@@ -90,7 +82,7 @@ public:
         int slot = 0;
         const char* names[] = { "field_70461_c", "currentItem", "c" };
         for (const char* name : names) {
-            jfieldID field = env->GetFieldID(cls, name, "I");
+            jfieldID field = MappingResolver::Field(env, cls, { name }, "I");
             if (!field) {
                 Clear(env);
                 continue;
@@ -119,7 +111,7 @@ public:
         bool ok = false;
         const char* names[] = { "field_70461_c", "currentItem", "c" };
         for (const char* name : names) {
-            jfieldID field = env->GetFieldID(cls, name, "I");
+            jfieldID field = MappingResolver::Field(env, cls, { name }, "I");
             if (!field) {
                 Clear(env);
                 continue;
@@ -140,8 +132,8 @@ public:
         jclass cls = env->GetObjectClass(inv);
         const char* names[] = { "field_70462_a", "mainInventory", "a" };
         for (const char* name : names) {
-            jfieldID field = env->GetFieldID(cls, name, "[Lzx;");
-            if (!field) field = env->GetFieldID(cls, name, "[Lnet/minecraft/item/ItemStack;");
+            jfieldID field = MappingResolver::Field(env, cls, { name }, "[Lzx;");
+            if (!field) field = MappingResolver::Field(env, cls, { name }, "[Lnet/minecraft/item/ItemStack;");
             if (!field) {
                 Clear(env);
                 continue;
@@ -192,6 +184,10 @@ struct HotbarSlotInfo {
     bool shovel = false;
     bool bow = false;
     bool pearl = false;
+    bool snowball = false;
+    bool egg = false;
+    bool potion = false;
+    bool expBottle = false;
 };
 
 class HotbarCache {
@@ -217,6 +213,12 @@ public:
             info.sword = info.lowerName.find("sword") != std::string::npos;
             info.bow = info.lowerName.find("bow") != std::string::npos;
             info.pearl = info.lowerName.find("ender pearl") != std::string::npos || info.lowerName.find("pearl") != std::string::npos;
+            info.snowball = info.lowerName.find("snowball") != std::string::npos;
+            info.egg = info.lowerName == "egg" || info.lowerName.find(" egg") != std::string::npos;
+            info.potion = info.lowerName.find("potion") != std::string::npos;
+            info.expBottle = info.lowerName.find("experience bottle") != std::string::npos ||
+                info.lowerName.find("exp bottle") != std::string::npos ||
+                info.lowerName.find("bottle o") != std::string::npos;
             s_slots[(size_t)i] = info;
         }
     }

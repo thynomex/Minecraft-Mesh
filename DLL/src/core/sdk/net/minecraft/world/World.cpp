@@ -2,34 +2,14 @@
 #include "../../../../java/java.h"
 #include "../../../strayCache.h"
 #include "../../../sdk.h"
+#include "../../../mapping_resolver.h"
 #include "../../../../utilities/logger.h"
 #include <string>
-
-static jfieldID FindListField(JNIEnv* env, jclass clazz, const char* name) {
-    if (!clazz || !name || !name[0]) return nullptr;
-
-    jfieldID field = env->GetFieldID(clazz, name, "Ljava/util/List;");
-    if (field) return field;
-
-    if (env->ExceptionCheck()) env->ExceptionClear();
-    return nullptr;
-}
-
-static jobject GetListField(JNIEnv* env, jobject world, const char* fieldName) {
-    jclass runtimeClass = env->GetObjectClass(world);
-    jfieldID field = FindListField(env, runtimeClass, fieldName);
-    if (!field && StrayCache::worldClass) {
-        field = FindListField(env, StrayCache::worldClass, fieldName);
-    }
-    env->DeleteLocalRef(runtimeClass);
-
-    if (!field) return nullptr;
-    return env->GetObjectField(world, field);
-}
 
 static jmethodID g_loadedEntityListMethod = nullptr;
 static jfieldID g_loadedEntityListField = nullptr;
 static jfieldID g_loadedTileEntityListField = nullptr;
+static jmethodID g_rayTraceBlocks = nullptr;
 
 static jfieldID ResolveListField(JNIEnv* env, jobject world, const char* const* fieldNames, int count) {
     if (!env || !world)
@@ -39,9 +19,9 @@ static jfieldID ResolveListField(JNIEnv* env, jobject world, const char* const* 
         const char* fieldName = fieldNames[i];
         if (!fieldName || !fieldName[0])
             continue;
-        jfieldID field = FindListField(env, runtimeClass, fieldName);
-        if (!field && StrayCache::worldClass)
-            field = FindListField(env, StrayCache::worldClass, fieldName);
+        jfieldID field = MappingResolver::Field(env, runtimeClass, { fieldName }, "Ljava/util/List;");
+        if (!field)
+            field = MappingResolver::Field(env, MappingResolver::ResolveClass(env, McClassId::World), { fieldName }, "Ljava/util/List;");
         if (field) {
             env->DeleteLocalRef(runtimeClass);
             return field;
@@ -57,12 +37,11 @@ jobject World::GetLoadedEntityList(jobject world) {
 
     if (!g_loadedEntityListMethod && !g_loadedEntityListField) {
         jclass runtimeClass = env->GetObjectClass(world);
-        g_loadedEntityListMethod = runtimeClass ? env->GetMethodID(runtimeClass, "getLoadedEntityList", "()Ljava/util/List;") : nullptr;
-        if (!g_loadedEntityListMethod && env->ExceptionCheck()) env->ExceptionClear();
-        if (!g_loadedEntityListMethod && StrayCache::worldClass) {
-            g_loadedEntityListMethod = env->GetMethodID(StrayCache::worldClass, "getLoadedEntityList", "()Ljava/util/List;");
-            if (!g_loadedEntityListMethod && env->ExceptionCheck()) env->ExceptionClear();
-        }
+        g_loadedEntityListMethod = MappingResolver::Method(env, runtimeClass,
+            { "getLoadedEntityList", "func_72910_y" }, "()Ljava/util/List;");
+        if (!g_loadedEntityListMethod)
+            g_loadedEntityListMethod = MappingResolver::Method(env, MappingResolver::ResolveClass(env, McClassId::World),
+                { "getLoadedEntityList", "func_72910_y" }, "()Ljava/util/List;");
         if (runtimeClass) env->DeleteLocalRef(runtimeClass);
     }
 
@@ -80,11 +59,12 @@ jobject World::GetLoadedEntityList(jobject world) {
         SDK::s_loadedEntityListField.c_str(),
         "f",
         "loadedEntityList",
-        "field_72996_f"
+        "field_72996_f",
+        "loadedEntityList"
     };
 
     if (!g_loadedEntityListField)
-        g_loadedEntityListField = ResolveListField(env, world, knownFields, 4);
+        g_loadedEntityListField = ResolveListField(env, world, knownFields, 5);
     if (g_loadedEntityListField) {
         jobject list = env->GetObjectField(world, g_loadedEntityListField);
         if (env->ExceptionCheck()) {
@@ -142,4 +122,52 @@ jobject World::GetLoadedTileEntityList(jobject world) {
     if (failCount++ % 120 == 0)
         Logger::Error("World: could not resolve loaded tile entity list field");
     return nullptr;
+}
+
+jobject World::RayTraceBlocks(jobject world, jobject start, jobject end,
+                              bool stopOnLiquid,
+                              bool ignoreBlockWithoutBoundingBox,
+                              bool returnLastUncollidableBlock) {
+    JNIEnv* env = Java::GetEnv();
+    if (!env || !world || !start || !end)
+        return nullptr;
+
+    if (!g_rayTraceBlocks) {
+        jclass runtimeClass = env->GetObjectClass(world);
+        const char* names[] = {
+            "func_147447_a",
+            "rayTraceBlocks",
+            "a"
+        };
+        const char* sigs[] = {
+            "(Laui;Laui;ZZZ)Lauh;",
+            "(Lnet/minecraft/util/Vec3;Lnet/minecraft/util/Vec3;ZZZ)Lnet/minecraft/util/MovingObjectPosition;"
+        };
+        for (const char* name : names) {
+            for (const char* sig : sigs) {
+                g_rayTraceBlocks = MappingResolver::Method(env, runtimeClass, { name }, sig);
+                if (!g_rayTraceBlocks)
+                    g_rayTraceBlocks = MappingResolver::Method(env, MappingResolver::ResolveClass(env, McClassId::World), { name }, sig);
+                if (g_rayTraceBlocks)
+                    break;
+                if (env->ExceptionCheck()) env->ExceptionClear();
+            }
+            if (g_rayTraceBlocks)
+                break;
+        }
+        if (runtimeClass) env->DeleteLocalRef(runtimeClass);
+    }
+
+    if (!g_rayTraceBlocks)
+        return nullptr;
+
+    jobject hit = env->CallObjectMethod(world, g_rayTraceBlocks, start, end,
+        stopOnLiquid ? JNI_TRUE : JNI_FALSE,
+        ignoreBlockWithoutBoundingBox ? JNI_TRUE : JNI_FALSE,
+        returnLastUncollidableBlock ? JNI_TRUE : JNI_FALSE);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return nullptr;
+    }
+    return hit;
 }

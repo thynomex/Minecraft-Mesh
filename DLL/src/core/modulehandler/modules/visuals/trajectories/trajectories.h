@@ -18,12 +18,15 @@ private:
     bool m_bow = true;
     bool m_pearl = true;
     bool m_fireballHistory = true;
+    bool m_throwables = true;
+    bool m_fishingRods = true;
     bool m_projectileHistory = true;
     bool m_landingMarker = true;
     bool m_collision = true;
     int m_ticks = 80;
     int m_historyMs = 1800;
     float m_bowPower = 1.0f;
+    float m_previewDistance = 9.0f;
     float m_thickness = 1.8f;
     int m_color[4] = {155, 231, 183, 230};
 };

@@ -22,6 +22,22 @@ static void DrawIndicatorArrow(ImDrawList* draw, ImVec2 center, float angleRad, 
     draw->AddTriangleFilled(tip, left, right, color);
 }
 
+static bool IndicatorProjectileAllowed(SnapshotEntityKind kind, bool fireballs, bool pearls, bool arrows, bool throwables, bool fishingRods) {
+    if (kind == SnapshotEntityKind::Fireball)
+        return fireballs;
+    if (kind == SnapshotEntityKind::Pearl)
+        return pearls;
+    if (kind == SnapshotEntityKind::Arrow)
+        return arrows;
+    if (kind == SnapshotEntityKind::FishHook)
+        return fishingRods;
+    if (kind == SnapshotEntityKind::Snowball || kind == SnapshotEntityKind::Egg ||
+        kind == SnapshotEntityKind::Potion || kind == SnapshotEntityKind::ExpBottle ||
+        kind == SnapshotEntityKind::WitherSkull || kind == SnapshotEntityKind::Throwable)
+        return throwables;
+    return false;
+}
+
 void Indicators::OnRender(const RenderFrameContext& context) {
     if (!context.valid)
         return;
@@ -32,9 +48,7 @@ void Indicators::OnRender(const RenderFrameContext& context) {
     ImU32 color = IM_COL32(m_color[0], m_color[1], m_color[2], m_color[3]);
 
     for (const EntitySnapshot& entity : RenderEntitySnapshotManager::Projectiles()) {
-        if ((entity.kind == SnapshotEntityKind::Fireball && !m_fireballs) ||
-            (entity.kind == SnapshotEntityKind::Pearl && !m_pearls) ||
-            (entity.kind == SnapshotEntityKind::Arrow && !m_arrows))
+        if (!IndicatorProjectileAllowed(entity.kind, m_fireballs, m_pearls, m_arrows, m_throwables, m_fishingRods))
             continue;
         double dx = entity.x - context.localX;
         double dy = entity.y - context.localEyeY;
@@ -96,6 +110,8 @@ void Indicators::DrawSettings() {
     ImGui::Checkbox("Fireballs", &m_fireballs);
     ImGui::Checkbox("Ender Pearls", &m_pearls);
     ImGui::Checkbox("Arrows", &m_arrows);
+    ImGui::Checkbox("Throwables", &m_throwables);
+    ImGui::Checkbox("Fishing Rods", &m_fishingRods);
     ImGui::Checkbox("Labels", &m_labels);
     ColorControls::ColorControl4("Color", m_color);
 }
@@ -103,7 +119,8 @@ void Indicators::DrawSettings() {
 nlohmann::json Indicators::SaveSettings() const {
     return {
         {"range", m_range}, {"radius", m_radius}, {"size", m_size}, {"onlyIncoming", m_onlyIncoming},
-        {"fireballs", m_fireballs}, {"pearls", m_pearls}, {"arrows", m_arrows}, {"labels", m_labels},
+        {"fireballs", m_fireballs}, {"pearls", m_pearls}, {"arrows", m_arrows},
+        {"throwables", m_throwables}, {"fishingRods", m_fishingRods}, {"labels", m_labels},
         {"color", {m_color[0], m_color[1], m_color[2], m_color[3]}}
     };
 }
@@ -116,6 +133,8 @@ void Indicators::LoadSettings(const nlohmann::json& settings) {
     m_fireballs = settings.value("fireballs", m_fireballs);
     m_pearls = settings.value("pearls", m_pearls);
     m_arrows = settings.value("arrows", m_arrows);
+    m_throwables = settings.value("throwables", m_throwables);
+    m_fishingRods = settings.value("fishingRods", m_fishingRods);
     m_labels = settings.value("labels", m_labels);
     if (settings.contains("color") && settings["color"].is_array() && settings["color"].size() >= 4)
         for (int i = 0; i < 4; ++i) m_color[i] = std::clamp(settings["color"][i].get<int>(), 0, 255);

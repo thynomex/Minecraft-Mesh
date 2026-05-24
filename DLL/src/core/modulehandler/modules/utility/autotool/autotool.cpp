@@ -2,6 +2,7 @@
 #include "../../../../sdk/net/minecraft/client/Minecraft.h"
 #include "../../../../sdk/net/minecraft/entity/Entity.h"
 #include "../../../../sdk/net/minecraft/util/Vec3.h"
+#include "../../../../sdk/mapping_resolver.h"
 #include "../../../../utilities/item_utils.h"
 #include "../../../../java/java.h"
 #include "imgui.h"
@@ -22,9 +23,8 @@ static std::string Lower(std::string value) {
 static jmethodID FindMethod(JNIEnv* env, jclass cls, const char* const* names, int count, const char* sig) {
     if (!env || !cls) return nullptr;
     for (int i = 0; i < count; ++i) {
-        jmethodID method = env->GetMethodID(cls, names[i], sig);
+        jmethodID method = MappingResolver::Method(env, cls, { names[i] }, sig);
         if (method) return method;
-        if (env->ExceptionCheck()) env->ExceptionClear();
     }
     return nullptr;
 }
@@ -75,7 +75,7 @@ static jobject GetObjectFieldAny(JNIEnv* env, jobject obj, const char* const* na
     jobject result = nullptr;
     for (int i = 0; i < nameCount && !result; ++i) {
         for (int s = 0; s < sigCount && !result; ++s) {
-            jfieldID field = env->GetFieldID(cls, names[i], sigs[s]);
+            jfieldID field = MappingResolver::Field(env, cls, { names[i] }, sigs[s]);
             if (!field) {
                 if (env->ExceptionCheck()) env->ExceptionClear();
                 continue;
@@ -132,7 +132,7 @@ static float CallFloatAny(JNIEnv* env, jobject obj, const char* const* names, in
 
     for (int i = 0; i < nameCount; ++i) {
         for (int s = 0; s < sigCount; ++s) {
-            jmethodID method = env->GetMethodID(cls, names[i], sigs[s]);
+            jmethodID method = MappingResolver::Method(env, cls, { names[i] }, sigs[s]);
             if (!method) {
                 if (env->ExceptionCheck()) env->ExceptionClear();
                 continue;
@@ -162,7 +162,7 @@ static jobject CallItemGetter(JNIEnv* env, jobject stack) {
     jobject item = nullptr;
     for (const char* name : names) {
         for (const char* sig : sigs) {
-            jmethodID method = env->GetMethodID(cls, name, sig);
+            jmethodID method = MappingResolver::Method(env, cls, { name }, sig);
             if (!method) {
                 if (env->ExceptionCheck()) env->ExceptionClear();
                 continue;
@@ -206,7 +206,7 @@ static float ToolSpeedAgainstBlock(JNIEnv* env, jobject stack, jobject block) {
 
     for (const char* name : itemMethods) {
         for (const char* sig : itemSigs) {
-            jmethodID method = itemClass ? env->GetMethodID(itemClass, name, sig) : nullptr;
+            jmethodID method = MappingResolver::Method(env, itemClass, { name }, sig);
             if (!method) {
                 if (env->ExceptionCheck()) env->ExceptionClear();
                 continue;
@@ -233,33 +233,10 @@ static float CurrentBlockReachDistance(JNIEnv* env) {
 
     jobject mc = Minecraft::GetInstance();
     if (!mc) return kSurvivalReach;
-    jclass mcClass = env->GetObjectClass(mc);
-    if (!mcClass) return kSurvivalReach;
-
-    jobject controller = nullptr;
-    const char* fieldNames[] = { "field_71442_b", "playerController", "c" };
-    const char* fieldSigs[] = {
-        "Lbda;",
-        "Lnet/minecraft/client/multiplayer/PlayerControllerMP;",
-        "Ljava/lang/Object;"
-    };
-    for (const char* name : fieldNames) {
-        for (const char* sig : fieldSigs) {
-            jfieldID field = env->GetFieldID(mcClass, name, sig);
-            if (!field) {
-                if (env->ExceptionCheck()) env->ExceptionClear();
-                continue;
-            }
-            controller = env->GetObjectField(mc, field);
-            if (env->ExceptionCheck()) {
-                env->ExceptionClear();
-                controller = nullptr;
-            }
-            break;
-        }
-        if (controller) break;
-    }
-    env->DeleteLocalRef(mcClass);
+    jobject controller = MappingResolver::GetObjectFieldAny(env, mc,
+        { "field_71442_b", "playerController", "c" }, McClassId::PlayerControllerMP);
+    if (!controller)
+        controller = MappingResolver::FindAssignableField(env, mc, McClassId::PlayerControllerMP);
 
     if (!controller)
         return kSurvivalReach;
@@ -268,7 +245,7 @@ static float CurrentBlockReachDistance(JNIEnv* env) {
     jclass controllerClass = env->GetObjectClass(controller);
     const char* methodNames[] = { "func_78757_d", "getBlockReachDistance", "d" };
     for (const char* name : methodNames) {
-        jmethodID method = controllerClass ? env->GetMethodID(controllerClass, name, "()F") : nullptr;
+        jmethodID method = MappingResolver::Method(env, controllerClass, { name }, "()F");
         if (!method) {
             if (env->ExceptionCheck()) env->ExceptionClear();
             continue;
@@ -296,9 +273,9 @@ static bool MouseHitWithinReach(JNIEnv* env, jobject mouseOver) {
     if (!MouseOverHitIsBlock(env, mouseOver))
         return false;
 
-    const char* hitNames[] = { "field_72307_f", "hitVec", "f" };
+    const char* hitNames[] = { "field_72307_f", "hitVec", "c", "f" };
     const char* hitSigs[] = { "Laui;", "Lnet/minecraft/util/Vec3;" };
-    jobject hitVec = GetObjectFieldAny(env, mouseOver, hitNames, 3, hitSigs, 2);
+    jobject hitVec = GetObjectFieldAny(env, mouseOver, hitNames, 4, hitSigs, 2);
     if (!hitVec)
         return false;
 
@@ -328,6 +305,38 @@ struct TargetBlockInfo {
 };
 
 static bool IsAirBlockName(const std::string& block);
+
+static std::string BlockName(JNIEnv* env, jobject block, jobject state) {
+    if (!env) return "";
+    std::string name;
+    if (block) {
+        jclass blockClass = env->GetObjectClass(block);
+        const char* stringMethods[] = {
+            "func_149739_a", "getUnlocalizedName", "a",
+            "func_149732_F", "getLocalizedName", "f"
+        };
+        for (const char* methodName : stringMethods) {
+            jmethodID method = blockClass ? MappingResolver::Method(env, blockClass, { methodName }, "()Ljava/lang/String;") : nullptr;
+            if (!method) {
+                if (env->ExceptionCheck()) env->ExceptionClear();
+                continue;
+            }
+            jstring raw = (jstring)env->CallObjectMethod(block, method);
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+                continue;
+            }
+            name = Lower(ItemUtils::JavaToString(env, raw));
+            if (raw) env->DeleteLocalRef(raw);
+            if (!name.empty())
+                break;
+        }
+        if (blockClass) env->DeleteLocalRef(blockClass);
+    }
+    if (name.empty())
+        name = Lower(ItemUtils::JavaToString(env, block ? block : state));
+    return name;
+}
 
 static TargetBlockInfo TargetBlock() {
     JNIEnv* env = Java::GetEnv();
@@ -363,7 +372,7 @@ static TargetBlockInfo TargetBlock() {
             result.block = CallObjectAny(env, state, blockMethods, 3, "()Lafh;");
             if (!result.block)
                 result.block = CallObjectAny(env, state, blockMethods, 3, "()Lnet/minecraft/block/Block;");
-            result.name = Lower(ItemUtils::JavaToString(env, result.block ? result.block : state));
+            result.name = BlockName(env, result.block, state);
             if (IsAirBlockName(result.name)) {
                 if (result.block) {
                     env->DeleteLocalRef(result.block);
@@ -392,18 +401,20 @@ static bool IsAirBlockName(const std::string& block) {
     return block.empty() ||
            block == "air" ||
            block == "tile.air" ||
+           block == "tile.air.name" ||
            block.find("tile.air") != std::string::npos ||
            block.find("minecraft:air") != std::string::npos ||
-           block.find("block{minecraft:air}") != std::string::npos;
+           block.find("block{minecraft:air}") != std::string::npos ||
+           block.find("blockair") != std::string::npos;
 }
 
 static const char* PreferredToolForBlock(const std::string& block) {
     if (block.empty()) return nullptr;
-    if (ContainsAny(block, { "log", "wood", "plank", "chest", "fence", "door", "ladder", "crafting", "bookshelf", "melon", "pumpkin" }))
+    if (ContainsAny(block, { "log", "wood", "tree", "plank", "chest", "fence", "door", "ladder", "crafting", "workbench", "bookshelf", "melon", "pumpkin", "noteblock", "jukebox" }))
         return "axe";
-    if (ContainsAny(block, { "stone", "ore", "cobble", "brick", "obsidian", "netherrack", "sandstone", "quartz", "prismarine", "anvil", "furnace" }))
+    if (ContainsAny(block, { "stone", "ore", "cobble", "brick", "obsidian", "netherrack", "sandstone", "quartz", "prismarine", "anvil", "furnace", "hopper", "dispenser", "dropper", "rail", "iron", "gold", "diamond", "emerald", "lapis", "redstone", "coal" }))
         return "pickaxe";
-    if (ContainsAny(block, { "dirt", "grass", "sand", "gravel", "clay", "snow", "soul_sand", "farmland", "mycelium" }))
+    if (ContainsAny(block, { "dirt", "grass", "sand", "gravel", "clay", "snow", "soul_sand", "farmland", "mycelium", "podzol" }))
         return "shovel";
     return nullptr;
 }

@@ -99,6 +99,7 @@
     <!-- SDK -->
     <ClCompile Include="src\core\sdk\sdk.cpp" />
     <ClCompile Include="src\core\sdk\strayCache.cpp" />
+    <ClCompile Include="src\core\sdk\mapping_resolver.cpp" />
     <ClCompile Include="src\core\sdk\net\minecraft\client\Minecraft.cpp" />
     <ClCompile Include="src\core\sdk\net\minecraft\client\entity\EntityPlayerSP.cpp" />
     <ClCompile Include="src\core\sdk\net\minecraft\entity\Entity.cpp" />
@@ -188,6 +189,7 @@
     <ClInclude Include="src\core\utilities\math\math.h" />
     <ClInclude Include="src\core\sdk\sdk.h" />
     <ClInclude Include="src\core\sdk\strayCache.h" />
+    <ClInclude Include="src\core\sdk\mapping_resolver.h" />
     <ClInclude Include="src\core\sdk\net\minecraft\client\Minecraft.h" />
     <ClInclude Include="src\core\sdk\net\minecraft\client\entity\EntityPlayerSP.h" />
     <ClInclude Include="src\core\sdk\net\minecraft\entity\Entity.h" />

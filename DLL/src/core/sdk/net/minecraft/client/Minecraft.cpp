@@ -2,6 +2,7 @@
 #include "../../../../java/java.h"
 #include "../../../strayCache.h"
 #include "../../../sdk.h"
+#include "../../../mapping_resolver.h"
 #include "../../../../utilities/logger.h"
 #include <algorithm>
 #include <cctype>
@@ -75,82 +76,100 @@ jobject Minecraft::GetThePlayer() {
     JNIEnv* env = Java::GetEnv();
     if (!env) return nullptr;
     
-    // Ensure we have the MC instance
     jobject mc = GetInstance();
     if (!mc || !StrayCache::minecraftClass) return nullptr;
     
-    // MCP 1.8.9 SRG: ave/h -> field_71439_g (thePlayer), type is bew (EntityPlayerSP)
     static jfieldID cachedField = nullptr;
     if (!cachedField) {
-        cachedField = env->GetFieldID(StrayCache::minecraftClass, "h", "Lbew;");
+        cachedField = MappingResolver::Field(env, StrayCache::minecraftClass, { "h" }, "Lbew;");
         if (!cachedField) {
             env->ExceptionClear();
-            // Fallback to reflection
             if (!SDK::s_thePlayerField.empty()) {
-                return GetFieldByName(env, StrayCache::minecraftClass, mc, SDK::s_thePlayerField);
+                jobject player = GetFieldByName(env, StrayCache::minecraftClass, mc, SDK::s_thePlayerField);
+                if (player) return player;
             }
-            return nullptr;
         }
-        Logger::Info("Cached thePlayer field: ave/h (Lbew;)");
+        if (cachedField)
+            Logger::Info("Cached thePlayer field: ave/h (Lbew;)");
     }
-    return env->GetObjectField(mc, cachedField);
+    if (cachedField) {
+        jobject player = env->GetObjectField(mc, cachedField);
+        if (!env->ExceptionCheck() && player)
+            return player;
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    }
+
+    jobject player = MappingResolver::FindAssignableField(env, mc, McClassId::EntityPlayerSP);
+    if (!player)
+        player = MappingResolver::FindAssignableField(env, mc, McClassId::EntityPlayer);
+    return player;
 }
 
 jobject Minecraft::GetTheWorld() {
     JNIEnv* env = Java::GetEnv();
     if (!env) return nullptr;
     
-    // Ensure we have the MC instance
     jobject mc = GetInstance();
     if (!mc || !StrayCache::minecraftClass) return nullptr;
     
-    // MCP 1.8.9 SRG: ave/f -> field_71441_e (theWorld)
-    // Runtime type is bdb (WorldClient extends World/adm)
     static jfieldID cachedField = nullptr;
     if (!cachedField) {
-        // Try with exact runtime type first (WorldClient = bdb)
-        cachedField = env->GetFieldID(StrayCache::minecraftClass, "f", "Lbdb;");
+        cachedField = MappingResolver::Field(env, StrayCache::minecraftClass, { "f" }, "Lbdb;");
         if (!cachedField) {
             env->ExceptionClear();
-            // Try with base type (World = adm)
-            cachedField = env->GetFieldID(StrayCache::minecraftClass, "f", "Ladm;");
+            cachedField = MappingResolver::Field(env, StrayCache::minecraftClass, { "f" }, "Ladm;");
         }
         if (!cachedField) {
             env->ExceptionClear();
-            // Fallback to reflection
             if (!SDK::s_theWorldField.empty()) {
-                return GetFieldByName(env, StrayCache::minecraftClass, mc, SDK::s_theWorldField);
+                jobject world = GetFieldByName(env, StrayCache::minecraftClass, mc, SDK::s_theWorldField);
+                if (world) return world;
             }
-            return nullptr;
         }
-        Logger::Info("Cached theWorld field: ave/f");
+        if (cachedField)
+            Logger::Info("Cached theWorld field: ave/f");
     }
-    return env->GetObjectField(mc, cachedField);
+    if (cachedField) {
+        jobject world = env->GetObjectField(mc, cachedField);
+        if (!env->ExceptionCheck() && world)
+            return world;
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    }
+
+    jobject world = MappingResolver::FindAssignableField(env, mc, McClassId::WorldClient);
+    if (!world)
+        world = MappingResolver::FindAssignableField(env, mc, McClassId::World);
+    return world;
 }
 
 jobject Minecraft::GetGameSettings() {
     JNIEnv* env = Java::GetEnv();
     if (!env) return nullptr;
     
-    // Ensure we have the MC instance
     jobject mc = GetInstance();
     if (!mc || !StrayCache::minecraftClass) return nullptr;
     
-    // MCP 1.8.9 SRG: ave/t -> field_71474_y (gameSettings), type avh
     static jfieldID cachedField = nullptr;
     if (!cachedField) {
-        cachedField = env->GetFieldID(StrayCache::minecraftClass, "t", "Lavh;");
+        cachedField = MappingResolver::Field(env, StrayCache::minecraftClass, { "t" }, "Lavh;");
         if (!cachedField) {
             env->ExceptionClear();
-            // Fallback to reflection
             if (!SDK::s_gameSettingsField.empty()) {
-                return GetFieldByName(env, StrayCache::minecraftClass, mc, SDK::s_gameSettingsField);
+                jobject settings = GetFieldByName(env, StrayCache::minecraftClass, mc, SDK::s_gameSettingsField);
+                if (settings) return settings;
             }
-            return nullptr;
         }
-        Logger::Info("Cached gameSettings field: ave/t (Lavh;)");
+        if (cachedField)
+            Logger::Info("Cached gameSettings field: ave/t (Lavh;)");
     }
-    return env->GetObjectField(mc, cachedField);
+    if (cachedField) {
+        jobject settings = env->GetObjectField(mc, cachedField);
+        if (!env->ExceptionCheck() && settings)
+            return settings;
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    }
+
+    return MappingResolver::FindAssignableField(env, mc, McClassId::GameSettings);
 }
 
 jobject Minecraft::GetObjectMouseOver() {
@@ -171,7 +190,7 @@ jobject Minecraft::GetObjectMouseOver() {
         };
         for (const char* name : names) {
             for (const char* sig : sigs) {
-                cachedField = env->GetFieldID(StrayCache::minecraftClass, name, sig);
+                cachedField = MappingResolver::Field(env, StrayCache::minecraftClass, { name }, sig);
                 if (cachedField) break;
                 if (env->ExceptionCheck()) env->ExceptionClear();
             }
@@ -180,13 +199,14 @@ jobject Minecraft::GetObjectMouseOver() {
         resolved = true;
     }
 
-    if (!cachedField) return nullptr;
-    jobject value = env->GetObjectField(mc, cachedField);
+    jobject value = cachedField ? env->GetObjectField(mc, cachedField) : nullptr;
     if (env->ExceptionCheck()) {
         env->ExceptionClear();
-        return nullptr;
+        value = nullptr;
     }
-    return value;
+    if (value)
+        return value;
+    return MappingResolver::FindAssignableField(env, mc, McClassId::MovingObjectPosition);
 }
 
 bool Minecraft::HasCurrentScreen() {
@@ -198,10 +218,10 @@ bool Minecraft::HasCurrentScreen() {
 
     static jfieldID cachedField = nullptr;
     if (!cachedField) {
-        cachedField = env->GetFieldID(StrayCache::minecraftClass, "field_71462_r", "Lnet/minecraft/client/gui/GuiScreen;");
+        cachedField = MappingResolver::Field(env, StrayCache::minecraftClass, { "field_71462_r" }, "Lnet/minecraft/client/gui/GuiScreen;");
         if (!cachedField) {
             if (env->ExceptionCheck()) env->ExceptionClear();
-            cachedField = env->GetFieldID(StrayCache::minecraftClass, "r", "Laxu;");
+            cachedField = MappingResolver::Field(env, StrayCache::minecraftClass, { "r" }, "Laxu;");
         }
         if (!cachedField) {
             if (env->ExceptionCheck()) env->ExceptionClear();
@@ -228,19 +248,22 @@ bool Minecraft::SetInGameFocus(bool focused) {
     if (!resolved) {
         const char* names[] = { "field_71415_G", "inGameHasFocus", "aw", "aF" };
         for (const char* name : names) {
-            focusField = env->GetFieldID(StrayCache::minecraftClass, name, "Z");
+            focusField = MappingResolver::Field(env, StrayCache::minecraftClass, { name }, "Z");
             if (focusField) break;
             if (env->ExceptionCheck()) env->ExceptionClear();
         }
         resolved = true;
     }
 
+    bool fieldOk = false;
     if (focusField) {
         env->SetBooleanField(mc, focusField, focused ? JNI_TRUE : JNI_FALSE);
-        if (env->ExceptionCheck()) {
-            env->ExceptionClear();
-            return false;
-        }
+        fieldOk = !env->ExceptionCheck();
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    }
+    if (!fieldOk) {
+        fieldOk = MappingResolver::SetBooleanFieldAny(env, mc,
+            { "field_71415_G", "inGameHasFocus", "aw", "aF" }, focused);
     }
 
     jclass mouseClass = StrayCache::FindClass(env, "org/lwjgl/input/Mouse");
@@ -255,7 +278,7 @@ bool Minecraft::SetInGameFocus(bool focused) {
     }
     if (mouseClass) env->DeleteLocalRef(mouseClass);
 
-    return focusField || setGrabbed;
+    return fieldOk || setGrabbed;
 }
 
 bool Minecraft::IsPlayerUsingItem() {
@@ -271,7 +294,7 @@ bool Minecraft::IsPlayerUsingItem() {
     if (!isUsingItemResolved) {
         const char* methodNames[] = { "func_71057_bx", "isUsingItem", "bx", "bF" };
         for (const char* name : methodNames) {
-            isUsingItemMethod = env->GetMethodID(playerClass, name, "()Z");
+            isUsingItemMethod = MappingResolver::Method(env, playerClass, { name }, "()Z");
             if (isUsingItemMethod) break;
             if (env->ExceptionCheck()) env->ExceptionClear();
         }
@@ -294,7 +317,9 @@ bool Minecraft::IsPlayerUsingItem() {
     if (!itemInUseResolved) {
         const char* fieldNames[] = { "field_71074_e", "itemInUse", "f", "e" };
         for (const char* name : fieldNames) {
-            itemInUseField = env->GetFieldID(playerClass, name, "Lzx;");
+            itemInUseField = MappingResolver::Field(env, playerClass, { name }, "Lzx;");
+            if (!itemInUseField)
+                itemInUseField = MappingResolver::Field(env, playerClass, { name }, "Lnet/minecraft/item/ItemStack;");
             if (itemInUseField) break;
             if (env->ExceptionCheck()) env->ExceptionClear();
         }
@@ -331,7 +356,7 @@ static std::string NormalizeServerBase(std::string address) {
 }
 
 static std::string GetStringFieldByName(JNIEnv* env, jobject obj, jclass clazz, const char* name) {
-    jfieldID field = env->GetFieldID(clazz, name, "Ljava/lang/String;");
+    jfieldID field = MappingResolver::Field(env, clazz, { name }, "Ljava/lang/String;");
     if (!field) {
         if (env->ExceptionCheck()) env->ExceptionClear();
         return "";
@@ -354,28 +379,10 @@ std::string Minecraft::GetServerBaseAddress() {
     jobject mc = GetInstance();
     if (!mc || !StrayCache::minecraftClass) return "";
 
-    jobject serverData = nullptr;
-    const char* mcFields[] = { "field_71422_O", "currentServerData", "u", "ad" };
-    const char* mcTypes[] = {
-        "Lnet/minecraft/client/multiplayer/ServerData;",
-        "Lbdi;",
-        "Lbde;",
-        "Lbdj;",
-        "Ljava/lang/Object;"
-    };
-
-    for (const char* fieldName : mcFields) {
-        for (const char* typeName : mcTypes) {
-            jfieldID field = env->GetFieldID(StrayCache::minecraftClass, fieldName, typeName);
-            if (!field) {
-                if (env->ExceptionCheck()) env->ExceptionClear();
-                continue;
-            }
-            serverData = env->GetObjectField(mc, field);
-            break;
-        }
-        if (serverData) break;
-    }
+    jobject serverData = MappingResolver::GetObjectFieldAny(env, mc,
+        { "field_71422_O", "currentServerData", "u", "ad" }, McClassId::ServerData);
+    if (!serverData)
+        serverData = MappingResolver::FindAssignableField(env, mc, McClassId::ServerData);
 
     if (!serverData) {
         jclass classClass = env->FindClass("java/lang/Class");
@@ -496,7 +503,7 @@ float Minecraft::GetTimer() {
             { "Y", "Lavl;" }
         };
         for (const auto& candidate : fields) {
-            timerField = env->GetFieldID(StrayCache::minecraftClass, candidate.name, candidate.sig);
+            timerField = MappingResolver::Field(env, StrayCache::minecraftClass, { candidate.name }, candidate.sig);
             if (timerField) break;
             if (env->ExceptionCheck()) env->ExceptionClear();
         }
@@ -520,7 +527,7 @@ float Minecraft::GetTimer() {
     if (timerClass && !partialField) {
         const char* names[] = { "field_74281_c", "renderPartialTicks", "c" };
         for (const char* name : names) {
-            partialField = env->GetFieldID(timerClass, name, "F");
+            partialField = MappingResolver::Field(env, timerClass, { name }, "F");
             if (partialField) break;
             if (env->ExceptionCheck()) env->ExceptionClear();
         }
@@ -565,7 +572,7 @@ bool Minecraft::SetRightClickDelay(int delay) {
             "an"
         };
         for (const char* name : names) {
-            cachedField = env->GetFieldID(StrayCache::minecraftClass, name, "I");
+            cachedField = MappingResolver::Field(env, StrayCache::minecraftClass, { name }, "I");
             if (cachedField) {
                 Logger::Info((std::string("Cached rightClickDelayTimer field: ") + name).c_str());
                 break;
@@ -586,8 +593,17 @@ bool Minecraft::SetRightClickDelay(int delay) {
             env->ExceptionClear();
             cachedField = nullptr;
             resolved = false;
-            return false;
+        } else {
+            if (!loggedSuccess) {
+                Logger::Info("FastPlace: rightClickDelayTimer control active");
+                loggedSuccess = true;
+            }
+            return true;
         }
+    }
+
+    if (MappingResolver::SetIntFieldAny(env, mc,
+        { "field_71467_ac", "rightClickDelayTimer", "rightClickDelay", "ac", "ap", "ao", "an" }, delay)) {
         if (!loggedSuccess) {
             Logger::Info("FastPlace: rightClickDelayTimer control active");
             loggedSuccess = true;

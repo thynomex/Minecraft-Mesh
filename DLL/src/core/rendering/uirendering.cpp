@@ -34,7 +34,13 @@ static int g_frameCount = 0;
 static HDC g_lastHDC = nullptr;
 static bool g_worldRenderedThisFrame = false;
 
-static RenderFrameContext BuildRenderFrameContext() {
+static bool ReadCurrentWorldMatrices(double model[16], double projection[16]) {
+    glGetDoublev(GL_MODELVIEW_MATRIX, model);
+    glGetDoublev(GL_PROJECTION_MATRIX, projection);
+    return fabs(projection[15]) < 0.0001;
+}
+
+static RenderFrameContext BuildRenderFrameContext(bool useCurrentWorldMatrices = false) {
     bool perfDebug = Config::PerformanceDebug();
     double startMs = perfDebug ? RenderPerformance::NowMs() : 0.0;
     RenderFrameContext ctx{};
@@ -61,8 +67,12 @@ static RenderFrameContext BuildRenderFrameContext() {
     ctx.localYaw = Entity::GetRotationYaw(ctx.localPlayer);
     ctx.localPitch = Entity::GetRotationPitch(ctx.localPlayer);
 
-    bool matrices = Math::GetWorldRenderMatrices(ctx.model, ctx.projection) &&
-        Math::GetRenderOrigin(ctx.originX, ctx.originY, ctx.originZ);
+    bool matrices = false;
+    if (useCurrentWorldMatrices)
+        matrices = ReadCurrentWorldMatrices(ctx.model, ctx.projection);
+    if (!matrices)
+        matrices = Math::GetWorldRenderMatrices(ctx.model, ctx.projection);
+    matrices = matrices && Math::GetRenderOrigin(ctx.originX, ctx.originY, ctx.originZ);
     glGetIntegerv(GL_VIEWPORT, ctx.viewport);
     ctx.valid = matrices && ctx.viewport[2] > 0 && ctx.viewport[3] > 0;
     if (perfDebug) RenderPerformance::AddRenderContext(RenderPerformance::NowMs() - startMs, ctx.valid);
@@ -88,7 +98,7 @@ void APIENTRY Hooked_glOrtho(GLdouble left, GLdouble right, GLdouble bottom, GLd
     if (fabs(zNear - 1000.0) < 0.01 && fabs(zFar - 3000.0) < 0.01) {
         Math::CaptureWorldMatrices();
         if (g_imguiInitialized && !g_worldRenderedThisFrame) {
-            RenderFrameContext frameContext = BuildRenderFrameContext();
+            RenderFrameContext frameContext = BuildRenderFrameContext(true);
             ModuleManager::RenderWorld(frameContext);
             CleanupRenderFrameContext(frameContext);
             g_worldRenderedThisFrame = true;
@@ -232,13 +242,22 @@ BOOL APIENTRY Hooked_wglSwapBuffers(HDC hdc) {
                 lastGameFocusReleased = true;
                 Logger::Info("Menu input: released Minecraft mouse focus");
             }
+        } else if (minecraftGuiOpen) {
+            ClipCursor(nullptr);
+            ReleaseCapture();
+            if (!lastGameFocusReleased) {
+                Minecraft::SetInGameFocus(false);
+                lastGameFocusReleased = true;
+                Logger::Info("Menu input: released Minecraft mouse focus for Minecraft GUI");
+            }
         } else if (lastGameFocusReleased && !minecraftGuiOpen) {
             Minecraft::SetInGameFocus(true);
             lastGameFocusReleased = false;
             Logger::Info("Menu input: restored Minecraft mouse focus");
         }
         
-        // Hide/show Windows cursor
+        // Force-show while any GUI is open. Badlion can keep the OS cursor
+        // hidden after Mesh releases focus unless we lift the show counter.
         static bool lastCursorState = false;
         bool shouldShowCursor = menuVisible || minecraftGuiOpen;
         if (shouldShowCursor != lastCursorState) {
@@ -246,8 +265,6 @@ BOOL APIENTRY Hooked_wglSwapBuffers(HDC hdc) {
             if (GetCursorInfo(&ci)) {
                 if (shouldShowCursor && !(ci.flags & CURSOR_SHOWING)) {
                     while (ShowCursor(TRUE) < 0);
-                } else if (!shouldShowCursor && (ci.flags & CURSOR_SHOWING)) {
-                    while (ShowCursor(FALSE) >= 0);
                 }
             }
             lastCursorState = shouldShowCursor;

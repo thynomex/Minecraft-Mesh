@@ -1,5 +1,6 @@
 #include "fullbright.h"
 #include "../../../../sdk/strayCache.h"
+#include "../../../../sdk/mapping_resolver.h"
 #include "../../../../java/java.h"
 #include "../../../../sdk/net/minecraft/client/Minecraft.h"
 #include "../../../../utilities/logger.h"
@@ -12,7 +13,9 @@ static jfieldID GetGammaField(JNIEnv* env) {
     if (s_gammaField) return s_gammaField;
     if (!StrayCache::gameSettingsClass) return nullptr;
     
-    s_gammaField = env->GetFieldID(StrayCache::gameSettingsClass, "aJ", "F");
+    jclass settingsClass = MappingResolver::ResolveClass(env, McClassId::GameSettings);
+    if (!settingsClass) settingsClass = StrayCache::gameSettingsClass;
+    s_gammaField = MappingResolver::Field(env, settingsClass, { "aJ" }, "F");
     if (s_gammaField) {
         Logger::Info("Cached gamma field: avh/aJ (field_74333_Y)");
         return s_gammaField;
@@ -26,7 +29,7 @@ static jfieldID GetGammaField(JNIEnv* env) {
                                   "n", "o", "p", "q", "r", "s", "t", "u", "v", "w",
                                   "x", "y", "z", "gammaSetting", "gamma" };
     for (const char* name : candidates) {
-        s_gammaField = env->GetFieldID(StrayCache::gameSettingsClass, name, "F");
+        s_gammaField = MappingResolver::Field(env, settingsClass, { name }, "F");
         if (s_gammaField) {
             Logger::Info(("Found gamma field via fallback: '" + std::string(name) + "'").c_str());
             return s_gammaField;

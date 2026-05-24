@@ -1,6 +1,7 @@
 #include "Entity.h"
 #include "../../../../java/java.h"
 #include "../../../strayCache.h"
+#include "../../../mapping_resolver.h"
 #include <cctype>
 #include <cmath>
 #include <string>
@@ -20,8 +21,8 @@
 // FD: pk/K -> field_70131_O (height) F
 
 static jclass GetEntityClass(JNIEnv* env) {
-    // Use the cached Entity class from StrayCache
-    return StrayCache::entityClass;
+    jclass resolved = MappingResolver::ResolveClass(env, McClassId::Entity);
+    return resolved ? resolved : StrayCache::entityClass;
 }
 
 static jfieldID FindField(JNIEnv* env, jclass clazz, const char* const* names, int count, const char* sig) {
@@ -29,9 +30,8 @@ static jfieldID FindField(JNIEnv* env, jclass clazz, const char* const* names, i
         return nullptr;
 
     for (int i = 0; i < count; i++) {
-        jfieldID field = env->GetFieldID(clazz, names[i], sig);
+        jfieldID field = MappingResolver::Field(env, clazz, { names[i] }, sig);
         if (field) return field;
-        if (env->ExceptionCheck()) env->ExceptionClear();
     }
     return nullptr;
 }
@@ -181,11 +181,10 @@ int Entity::GetEntityId(jobject entity) {
         jclass runtimeClass = env->GetObjectClass(entity);
         const char* names[] = { "func_145782_y", "getEntityId", "F" };
         for (const char* name : names) {
-            method = runtimeClass ? env->GetMethodID(runtimeClass, name, "()I") : nullptr;
-            if (!method && StrayCache::entityClass)
-                method = env->GetMethodID(StrayCache::entityClass, name, "()I");
+            method = MappingResolver::Method(env, runtimeClass, { name }, "()I");
+            if (!method)
+                method = MappingResolver::Method(env, GetEntityClass(env), { name }, "()I");
             if (method) break;
-            if (env->ExceptionCheck()) env->ExceptionClear();
         }
         if (runtimeClass) env->DeleteLocalRef(runtimeClass);
     }
@@ -215,9 +214,9 @@ std::string Entity::GetUniqueId(jobject entity) {
     const char* names[] = { "func_110124_au", "getUniqueID", "aG" };
     jobject uuid = nullptr;
     for (const char* name : names) {
-        jmethodID method = runtimeClass ? env->GetMethodID(runtimeClass, name, "()Ljava/util/UUID;") : nullptr;
-        if (!method && StrayCache::entityClass)
-            method = env->GetMethodID(StrayCache::entityClass, name, "()Ljava/util/UUID;");
+        jmethodID method = MappingResolver::Method(env, runtimeClass, { name }, "()Ljava/util/UUID;");
+        if (!method)
+            method = MappingResolver::Method(env, GetEntityClass(env), { name }, "()Ljava/util/UUID;");
         if (!method) {
             if (env->ExceptionCheck()) env->ExceptionClear();
             continue;
@@ -327,13 +326,8 @@ bool Entity::IsInvisible(jobject entity) {
     if (!env || !entity) return false;
     static jmethodID method = nullptr;
     if (!method)
-        method = env->GetMethodID(StrayCache::entityClass, "isInvisible", "()Z");
+        method = MappingResolver::Method(env, GetEntityClass(env), { "isInvisible", "func_82150_aj", "au" }, "()Z");
     if (method) return env->CallBooleanMethod(entity, method);
-    env->ExceptionClear();
-    static jmethodID obfMethod = nullptr;
-    if (!obfMethod)
-        obfMethod = env->GetMethodID(StrayCache::entityClass, "func_82150_aj", "()Z");
-    if (obfMethod) return env->CallBooleanMethod(entity, obfMethod);
     env->ExceptionClear();
     return false;
 }
@@ -343,13 +337,8 @@ bool Entity::IsSneaking(jobject entity) {
     if (!env || !entity) return false;
     static jmethodID method = nullptr;
     if (!method)
-        method = env->GetMethodID(StrayCache::entityClass, "isSneaking", "()Z");
+        method = MappingResolver::Method(env, GetEntityClass(env), { "isSneaking", "func_70093_af", "av" }, "()Z");
     if (method) return env->CallBooleanMethod(entity, method);
-    env->ExceptionClear();
-    static jmethodID obfMethod = nullptr;
-    if (!obfMethod)
-        obfMethod = env->GetMethodID(StrayCache::entityClass, "func_70093_af", "()Z");
-    if (obfMethod) return env->CallBooleanMethod(entity, obfMethod);
     env->ExceptionClear();
     return false;
 }
@@ -383,13 +372,8 @@ float Entity::GetEyeHeight(jobject entity) {
     if (!env || !entity) return 1.62f;
     static jmethodID method = nullptr;
     if (!method)
-        method = env->GetMethodID(StrayCache::entityClass, "getEyeHeight", "()F");
+        method = MappingResolver::Method(env, GetEntityClass(env), { "getEyeHeight", "func_70047_e" }, "()F");
     if (method) return env->CallFloatMethod(entity, method);
-    env->ExceptionClear();
-    static jmethodID srgMethod = nullptr;
-    if (!srgMethod)
-        srgMethod = env->GetMethodID(StrayCache::entityClass, "func_70047_e", "()F");
-    if (srgMethod) return env->CallFloatMethod(entity, srgMethod);
     env->ExceptionClear();
     return 1.62f;
 }
@@ -429,9 +413,8 @@ std::string Entity::GetName(jobject entity) {
     if (!cachedMethod && StrayCache::entityClass) {
         const char* cachedNames[] = { "getName", "func_70005_c_", "e_" };
         for (const char* name : cachedNames) {
-            cachedMethod = env->GetMethodID(StrayCache::entityClass, name, "()Ljava/lang/String;");
+            cachedMethod = MappingResolver::Method(env, GetEntityClass(env), { name }, "()Ljava/lang/String;");
             if (cachedMethod) break;
-            if (env->ExceptionCheck()) env->ExceptionClear();
         }
     }
     if (cachedMethod) {
@@ -448,9 +431,9 @@ std::string Entity::GetName(jobject entity) {
     jclass runtimeClass = env->GetObjectClass(entity);
     const char* names[] = { "getName", "func_70005_c_", "e_" };
     for (const char* name : names) {
-        jmethodID method = env->GetMethodID(runtimeClass, name, "()Ljava/lang/String;");
-        if (!method && StrayCache::entityClass)
-            method = env->GetMethodID(StrayCache::entityClass, name, "()Ljava/lang/String;");
+        jmethodID method = MappingResolver::Method(env, runtimeClass, { name }, "()Ljava/lang/String;");
+        if (!method)
+            method = MappingResolver::Method(env, GetEntityClass(env), { name }, "()Ljava/lang/String;");
         if (!method) {
             if (env->ExceptionCheck()) env->ExceptionClear();
             continue;
@@ -481,9 +464,8 @@ std::string Entity::GetDisplayNameText(jobject entity) {
         const char* sigs[] = { "()Leu;", "()Lnet/minecraft/util/IChatComponent;" };
         for (const char* name : names) {
             for (const char* sig : sigs) {
-                displayMethod = runtimeClass ? env->GetMethodID(runtimeClass, name, sig) : nullptr;
+                displayMethod = MappingResolver::Method(env, runtimeClass, { name }, sig);
                 if (displayMethod) break;
-                if (env->ExceptionCheck()) env->ExceptionClear();
             }
             if (displayMethod) break;
         }
@@ -502,17 +484,15 @@ std::string Entity::GetDisplayNameText(jobject entity) {
             if (!formattedText && compClass) {
                 const char* textMethods[] = { "getFormattedText", "func_150254_d" };
                 for (const char* name : textMethods) {
-                    formattedText = env->GetMethodID(compClass, name, "()Ljava/lang/String;");
+                    formattedText = MappingResolver::Method(env, compClass, { name }, "()Ljava/lang/String;");
                     if (formattedText) break;
-                    if (env->ExceptionCheck()) env->ExceptionClear();
                 }
             }
             if (!unformattedText && compClass) {
                 const char* textMethods[] = { "getUnformattedText", "func_150260_c" };
                 for (const char* name : textMethods) {
-                    unformattedText = env->GetMethodID(compClass, name, "()Ljava/lang/String;");
+                    unformattedText = MappingResolver::Method(env, compClass, { name }, "()Ljava/lang/String;");
                     if (unformattedText) break;
-                    if (env->ExceptionCheck()) env->ExceptionClear();
                 }
             }
             jstring raw = formattedText ? (jstring)env->CallObjectMethod(component, formattedText) : nullptr;
@@ -539,9 +519,8 @@ std::string Entity::GetDisplayNameText(jobject entity) {
     const char* names[] = { "func_145748_c_", "getDisplayName" };
     jobject component = nullptr;
     for (const char* name : names) {
-        jmethodID method = env->GetMethodID(runtimeClass, name, "()Leu;");
-        if (!method) method = env->GetMethodID(runtimeClass, name, "()Lnet/minecraft/util/IChatComponent;");
-        if (!method && env->ExceptionCheck()) env->ExceptionClear();
+        jmethodID method = MappingResolver::Method(env, runtimeClass, { name }, "()Leu;");
+        if (!method) method = MappingResolver::Method(env, runtimeClass, { name }, "()Lnet/minecraft/util/IChatComponent;");
         if (!method) continue;
         component = env->CallObjectMethod(entity, method);
         if (env->ExceptionCheck()) {
@@ -557,7 +536,7 @@ std::string Entity::GetDisplayNameText(jobject entity) {
     const char* textMethods[] = { "getFormattedText", "func_150254_d", "getUnformattedText", "func_150260_c" };
     std::string result;
     for (const char* name : textMethods) {
-        jmethodID method = env->GetMethodID(compClass, name, "()Ljava/lang/String;");
+        jmethodID method = MappingResolver::Method(env, compClass, { name }, "()Ljava/lang/String;");
         if (!method) {
             if (env->ExceptionCheck()) env->ExceptionClear();
             continue;
@@ -588,9 +567,8 @@ std::string Entity::GetTeamName(jobject entity) {
         const char* sigs[] = { "()Lauk;", "()Lnet/minecraft/scoreboard/Team;" };
         for (const char* name : names) {
             for (const char* sig : sigs) {
-                getTeamMethod = runtimeClass ? env->GetMethodID(runtimeClass, name, sig) : nullptr;
+                getTeamMethod = MappingResolver::Method(env, runtimeClass, { name }, sig);
                 if (getTeamMethod) break;
-                if (env->ExceptionCheck()) env->ExceptionClear();
             }
             if (getTeamMethod) break;
         }
@@ -608,9 +586,8 @@ std::string Entity::GetTeamName(jobject entity) {
     if (!teamNameMethod && teamClass) {
         const char* teamNames[] = { "func_96661_b", "getRegisteredName", "getName" };
         for (const char* name : teamNames) {
-            teamNameMethod = env->GetMethodID(teamClass, name, "()Ljava/lang/String;");
+            teamNameMethod = MappingResolver::Method(env, teamClass, { name }, "()Ljava/lang/String;");
             if (teamNameMethod) break;
-            if (env->ExceptionCheck()) env->ExceptionClear();
         }
     }
     std::string result;

@@ -4,6 +4,7 @@
 #include "../../../../rendering/render_context.h"
 #include "../../../../rendering/render_text_cache.h"
 #include "../../../../rendering/world_render_batch.h"
+#include "../../../../sdk/mapping_resolver.h"
 #include "../../../../sdk/net/minecraft/client/Minecraft.h"
 #include "../../../../utilities/color_controls.h"
 #include "../../../../utilities/item_utils.h"
@@ -82,25 +83,16 @@ bool ResolveBlockPos(JNIEnv* env) {
     if (g_blockPosClass && g_blockPosCtor)
         return true;
 
-    const char* names[] = { "cj", "net/minecraft/util/BlockPos" };
-    for (const char* name : names) {
-        jclass local = env->FindClass(name);
-        if (!local) {
-            ClearJni(env);
-            continue;
-        }
-        jmethodID ctor = env->GetMethodID(local, "<init>", "(III)V");
-        if (!ctor) {
-            ClearJni(env);
-            env->DeleteLocalRef(local);
-            continue;
-        }
-        g_blockPosClass = (jclass)env->NewGlobalRef(local);
-        g_blockPosCtor = ctor;
-        env->DeleteLocalRef(local);
-        return true;
-    }
-    return false;
+    jclass resolved = MappingResolver::ResolveClass(env, McClassId::BlockPos);
+    if (!resolved)
+        return false;
+    jmethodID ctor = env->GetMethodID(resolved, "<init>", "(III)V");
+    ClearJni(env);
+    if (!ctor)
+        return false;
+    g_blockPosClass = (jclass)env->NewGlobalRef(resolved);
+    g_blockPosCtor = ctor;
+    return true;
 }
 
 jobject NewBlockPos(JNIEnv* env, int x, int y, int z) {
@@ -124,9 +116,8 @@ jobject WorldBlockState(JNIEnv* env, jobject world, jobject pos) {
         };
         for (const char* name : names) {
             for (const char* sig : sigs) {
-                g_worldGetBlockState = cls ? env->GetMethodID(cls, name, sig) : nullptr;
+                g_worldGetBlockState = MappingResolver::Method(env, cls, { name }, sig);
                 if (g_worldGetBlockState) break;
-                ClearJni(env);
             }
             if (g_worldGetBlockState) break;
         }
@@ -148,9 +139,8 @@ std::string BlockNameFromState(JNIEnv* env, jobject state) {
         const char* sigs[] = { "()Lafh;", "()Lnet/minecraft/block/Block;" };
         for (const char* name : names) {
             for (const char* sig : sigs) {
-                g_stateGetBlock = cls ? env->GetMethodID(cls, name, sig) : nullptr;
+                g_stateGetBlock = MappingResolver::Method(env, cls, { name }, sig);
                 if (g_stateGetBlock) break;
-                ClearJni(env);
             }
             if (g_stateGetBlock) break;
         }

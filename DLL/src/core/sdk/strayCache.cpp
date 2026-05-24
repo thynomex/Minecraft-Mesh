@@ -1,4 +1,5 @@
 #include "strayCache.h"
+#include "mapping_resolver.h"
 #include "../java/java.h"
 #include "../utilities/logger.h"
 #include <initializer_list>
@@ -303,15 +304,20 @@ static jclass CacheClassAny(JNIEnv* env, const char* label, std::initializer_lis
 void StrayCache::Init(JNIEnv* env) {
     DiscoverClassLoaders(env);
 
-    // 1.8.9 names used by vanilla, Forge, Badlion, and Lunar's MC runtime.
-    minecraftClass = CacheClassAny(env, "Minecraft", { "ave", "net/minecraft/client/Minecraft" });
-    entityPlayerSPClass = CacheClassAny(env, "EntityPlayerSP", { "bew", "net/minecraft/client/entity/EntityPlayerSP" });
-    entityClass = CacheClassAny(env, "Entity", { "pk", "net/minecraft/entity/Entity" });
-    entityLivingBaseClass = CacheClassAny(env, "EntityLivingBase", { "pr", "net/minecraft/entity/EntityLivingBase" });
-    entityPlayerClass = CacheClassAny(env, "EntityPlayer", { "wn", "net/minecraft/entity/player/EntityPlayer" });
-    worldClass = CacheClassAny(env, "World", { "adm", "net/minecraft/world/World" });
-    gameSettingsClass = CacheClassAny(env, "GameSettings", { "avh", "net/minecraft/client/settings/GameSettings" });
-    vec3Class = CacheClassAny(env, "Vec3", { "aui", "net/minecraft/util/Vec3" });
+    auto cloneResolvedClass = [env](McClassId id) -> jclass {
+        jclass resolved = MappingResolver::ResolveClass(env, id);
+        return resolved ? (jclass)env->NewGlobalRef(resolved) : nullptr;
+    };
+
+    // Central resolver keeps vanilla, Forge, Lunar, and Badlion class aliases in one place.
+    minecraftClass = cloneResolvedClass(McClassId::Minecraft);
+    entityPlayerSPClass = cloneResolvedClass(McClassId::EntityPlayerSP);
+    entityClass = cloneResolvedClass(McClassId::Entity);
+    entityLivingBaseClass = cloneResolvedClass(McClassId::EntityLivingBase);
+    entityPlayerClass = cloneResolvedClass(McClassId::EntityPlayer);
+    worldClass = cloneResolvedClass(McClassId::World);
+    gameSettingsClass = cloneResolvedClass(McClassId::GameSettings);
+    vec3Class = cloneResolvedClass(McClassId::Vec3);
     stringClass = CacheClass(env, "java/lang/String", "String");
     listClass = CacheClass(env, "java/util/List", "List");
     

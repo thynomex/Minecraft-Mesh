@@ -1,6 +1,8 @@
 #include "autoclicker.h"
 #include "../hitselect/hitselect.h"
+#include "../../../../sdk/mapping_resolver.h"
 #include "../../../../sdk/net/minecraft/client/Minecraft.h"
+#include "../../../../utilities/item_utils.h"
 #include "../../../../java/java.h"
 #include "../../../../utilities/logger.h"
 #include "../../../../rendering/uirendering.h"
@@ -45,28 +47,25 @@ static bool g_internalMethodsResolved = false;
 static void ResolveInternalClickMethods(JNIEnv* env) {
     if (g_internalMethodsResolved || !StrayCache::minecraftClass) return;
     
-    // Try left click: clickMouse() / func_147116_af / af
-    const char* leftNames[] = { "func_147116_af", "clickMouse", "af", "aE" };
+    // Try left click: clickMouse() / func_147116_af / aw
+    const char* leftNames[] = { "func_147116_af", "clickMouse", "aw", "af", "aE" };
     for (const char* name : leftNames) {
-        g_clickMouseMethod = env->GetMethodID(StrayCache::minecraftClass, name, "()V");
+        g_clickMouseMethod = MappingResolver::Method(env, StrayCache::minecraftClass, { name }, "()V");
         if (g_clickMouseMethod) break;
-        if (env->ExceptionCheck()) env->ExceptionClear();
     }
     
-    // Try right click: rightClickMouse() / func_147121_ag / ag
-    const char* rightNames[] = { "func_147121_ag", "rightClickMouse", "ag", "aF" };
+    // Try right click: rightClickMouse() / func_147121_ag / ax
+    const char* rightNames[] = { "func_147121_ag", "rightClickMouse", "ax", "ag", "aF" };
     for (const char* name : rightNames) {
-        g_rightClickMouseMethod = env->GetMethodID(StrayCache::minecraftClass, name, "()V");
+        g_rightClickMouseMethod = MappingResolver::Method(env, StrayCache::minecraftClass, { name }, "()V");
         if (g_rightClickMouseMethod) break;
-        if (env->ExceptionCheck()) env->ExceptionClear();
     }
     
     // Try leftClickCounter field (for NoClickDelay)
     const char* counterNames[] = { "field_71429_W", "leftClickCounter", "W", "ap" };
     for (const char* name : counterNames) {
-        g_leftClickCounterField = env->GetFieldID(StrayCache::minecraftClass, name, "I");
+        g_leftClickCounterField = MappingResolver::Field(env, StrayCache::minecraftClass, { name }, "I");
         if (g_leftClickCounterField) break;
-        if (env->ExceptionCheck()) env->ExceptionClear();
     }
     
     g_internalMethodsResolved = true;
@@ -443,9 +442,12 @@ bool AutoClicker::IsLookingAtBlock() {
     if (!field) {
         const char* names[] = { "field_71476_x", "objectMouseOver", "s" };
         for (const char* name : names) {
-            field = env->GetFieldID(StrayCache::minecraftClass, name, "Laui;");
+            field = MappingResolver::Field(env, StrayCache::minecraftClass, { name }, "Lauh;");
+            if (!field)
+                field = MappingResolver::Field(env, StrayCache::minecraftClass, { name }, "Laui;");
+            if (!field)
+                field = MappingResolver::Field(env, StrayCache::minecraftClass, { name }, "Lnet/minecraft/util/MovingObjectPosition;");
             if (field) break;
-            if (env->ExceptionCheck()) env->ExceptionClear();
         }
     }
     if (!field) return false;
@@ -458,9 +460,10 @@ bool AutoClicker::IsLookingAtBlock() {
     if (!typeField) {
         const char* names[] = { "field_72313_a", "typeOfHit", "a" };
         for (const char* name : names) {
-            typeField = env->GetFieldID(movingObjectClass, name, "Laui$a;");
+            typeField = MappingResolver::Field(env, movingObjectClass, { name }, "Lauh$a;");
+            if (!typeField)
+                typeField = MappingResolver::Field(env, movingObjectClass, { name }, "Lnet/minecraft/util/MovingObjectPosition$MovingObjectType;");
             if (typeField) break;
-            if (env->ExceptionCheck()) env->ExceptionClear();
         }
     }
     
@@ -496,13 +499,11 @@ bool AutoClicker::IsHoldingWeapon() {
     static jmethodID getHeldItem = nullptr;
     if (!getHeldItem) {
         jclass playerClass = env->GetObjectClass(player);
-        getHeldItem = env->GetMethodID(playerClass, "func_70694_bm", "()Lzx;");
-        if (!getHeldItem) {
-            getHeldItem = env->GetMethodID(playerClass, "getHeldItem", "()Lzx;");
-        }
-        if (!getHeldItem) {
-            getHeldItem = env->GetMethodID(playerClass, "z", "()Lzx;");
-        }
+        getHeldItem = MappingResolver::Method(env, playerClass,
+            { "func_70694_bm", "getHeldItem", "bA", "func_71045_bC", "bZ" }, "()Lzx;");
+        if (!getHeldItem)
+            getHeldItem = MappingResolver::Method(env, playerClass,
+                { "func_70694_bm", "getHeldItem", "func_71045_bC" }, "()Lnet/minecraft/item/ItemStack;");
         env->DeleteLocalRef(playerClass);
     }
     
@@ -520,9 +521,11 @@ bool AutoClicker::IsHoldingWeapon() {
     jclass itemStackClass = env->GetObjectClass(heldItem);
     static jmethodID getItem = nullptr;
     if (!getItem) {
-        getItem = env->GetMethodID(itemStackClass, "func_77973_b", "()Ladb;");
-        if (!getItem) getItem = env->GetMethodID(itemStackClass, "getItem", "()Ladb;");
-        if (!getItem) getItem = env->GetMethodID(itemStackClass, "b", "()Ladb;");
+        getItem = MappingResolver::Method(env, itemStackClass,
+            { "func_77973_b", "getItem", "b" }, "()Lzw;");
+        if (!getItem)
+            getItem = MappingResolver::Method(env, itemStackClass,
+                { "func_77973_b", "getItem", "b" }, "()Lnet/minecraft/item/Item;");
     }
     
     if (!getItem) {
@@ -538,20 +541,12 @@ bool AutoClicker::IsHoldingWeapon() {
         return false;
     }
     
-    jclass itemClass = env->GetObjectClass(item);
-    jmethodID toStringMethod = env->GetMethodID(itemClass, "toString", "()Ljava/lang/String;");
-    jstring str = (jstring)env->CallObjectMethod(item, toStringMethod);
-    const char* chars = env->GetStringUTFChars(str, nullptr);
-    
-    std::string itemName(chars);
+    std::string itemName = ItemUtils::JavaToString(env, item);
     bool isWeapon = itemName.find("sword") != std::string::npos ||
                     itemName.find("axe") != std::string::npos ||
                     itemName.find("Sword") != std::string::npos ||
                     itemName.find("Axe") != std::string::npos;
     
-    env->ReleaseStringUTFChars(str, chars);
-    env->DeleteLocalRef(str);
-    env->DeleteLocalRef(itemClass);
     env->DeleteLocalRef(item);
     env->DeleteLocalRef(itemStackClass);
     env->DeleteLocalRef(heldItem);

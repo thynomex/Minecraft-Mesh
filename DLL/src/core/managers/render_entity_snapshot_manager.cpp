@@ -6,6 +6,7 @@
 #include "../modulehandler/modulehandler.h"
 #include "../rendering/render_performance.h"
 #include "../sdk/strayCache.h"
+#include "../sdk/mapping_resolver.h"
 #include "../sdk/net/minecraft/entity/Entity.h"
 #include "../sdk/net/minecraft/entity/EntityLivingBase.h"
 #include "../sdk/net/minecraft/world/World.h"
@@ -26,8 +27,17 @@ jmethodID g_listSize = nullptr;
 jmethodID g_listGet = nullptr;
 jclass g_entityItemClass = nullptr;
 jclass g_fireballClass = nullptr;
+jclass g_largeFireballClass = nullptr;
+jclass g_smallFireballClass = nullptr;
 jclass g_pearlClass = nullptr;
 jclass g_arrowClass = nullptr;
+jclass g_snowballClass = nullptr;
+jclass g_eggClass = nullptr;
+jclass g_potionClass = nullptr;
+jclass g_expBottleClass = nullptr;
+jclass g_fishHookClass = nullptr;
+jclass g_witherSkullClass = nullptr;
+jclass g_throwableClass = nullptr;
 jmethodID g_classGetName = nullptr;
 jclass g_classClass = nullptr;
 jmethodID g_getItemStack = nullptr;
@@ -62,6 +72,15 @@ jclass CacheClassAny(JNIEnv* env, jclass& target, std::initializer_list<const ch
         ClearJni(env);
     }
     return nullptr;
+}
+
+jclass CacheClassId(JNIEnv* env, jclass& target, McClassId id) {
+    if (target || !env)
+        return target;
+    jclass resolved = MappingResolver::ResolveClass(env, id);
+    if (resolved)
+        target = (jclass)env->NewGlobalRef(resolved);
+    return target;
 }
 
 bool EnsureList(JNIEnv* env) {
@@ -183,28 +202,52 @@ bool CachedBot(jobject entity, const std::string& key) {
 }
 
 SnapshotEntityKind Classify(JNIEnv* env, jobject entity, const RenderSnapshotOptions& options, std::string& className) {
-    if (options.players && IsInstance(env, entity, StrayCache::entityPlayerClass))
+    if (options.players && (MappingResolver::IsInstance(env, entity, McClassId::EntityPlayer) ||
+        IsInstance(env, entity, StrayCache::entityPlayerClass)))
         return SnapshotEntityKind::Player;
 
     if (options.items)
-        CacheClassAny(env, g_entityItemClass, { "uz", "net/minecraft/entity/item/EntityItem" });
+        CacheClassId(env, g_entityItemClass, McClassId::EntityItem);
     if (options.projectiles) {
-        CacheClassAny(env, g_fireballClass, { "ws", "net/minecraft/entity/projectile/EntityFireball" });
-        CacheClassAny(env, g_pearlClass, { "xa", "net/minecraft/entity/item/EntityEnderPearl" });
-        CacheClassAny(env, g_arrowClass, { "wq", "net/minecraft/entity/projectile/EntityArrow" });
+        CacheClassId(env, g_fireballClass, McClassId::EntityFireball);
+        CacheClassId(env, g_largeFireballClass, McClassId::EntityLargeFireball);
+        CacheClassId(env, g_smallFireballClass, McClassId::EntitySmallFireball);
+        CacheClassId(env, g_pearlClass, McClassId::EntityEnderPearl);
+        CacheClassId(env, g_arrowClass, McClassId::EntityArrow);
+        CacheClassId(env, g_snowballClass, McClassId::EntitySnowball);
+        CacheClassId(env, g_throwableClass, McClassId::EntityThrowable);
+        CacheClassId(env, g_eggClass, McClassId::EntityEgg);
+        CacheClassId(env, g_expBottleClass, McClassId::EntityExpBottle);
+        CacheClassId(env, g_potionClass, McClassId::EntityPotion);
+        CacheClassId(env, g_witherSkullClass, McClassId::EntityWitherSkull);
+        CacheClassId(env, g_fishHookClass, McClassId::EntityFishHook);
     }
 
     if (options.items && IsInstance(env, entity, g_entityItemClass))
         return SnapshotEntityKind::Item;
-    if (options.projectiles && IsInstance(env, entity, g_fireballClass))
+    if (options.projectiles && (IsInstance(env, entity, g_fireballClass) ||
+        IsInstance(env, entity, g_largeFireballClass) || IsInstance(env, entity, g_smallFireballClass)))
         return SnapshotEntityKind::Fireball;
     if (options.projectiles && IsInstance(env, entity, g_pearlClass))
         return SnapshotEntityKind::Pearl;
     if (options.projectiles && IsInstance(env, entity, g_arrowClass))
         return SnapshotEntityKind::Arrow;
+    if (options.projectiles && IsInstance(env, entity, g_snowballClass))
+        return SnapshotEntityKind::Snowball;
+    if (options.projectiles && IsInstance(env, entity, g_eggClass))
+        return SnapshotEntityKind::Egg;
+    if (options.projectiles && IsInstance(env, entity, g_potionClass))
+        return SnapshotEntityKind::Potion;
+    if (options.projectiles && IsInstance(env, entity, g_expBottleClass))
+        return SnapshotEntityKind::ExpBottle;
+    if (options.projectiles && IsInstance(env, entity, g_fishHookClass))
+        return SnapshotEntityKind::FishHook;
+    if (options.projectiles && IsInstance(env, entity, g_witherSkullClass))
+        return SnapshotEntityKind::WitherSkull;
+    if (options.projectiles && IsInstance(env, entity, g_throwableClass))
+        return SnapshotEntityKind::Throwable;
 
-    if ((!options.items || g_entityItemClass) &&
-        (!options.projectiles || (g_fireballClass && g_pearlClass && g_arrowClass)))
+    if (!options.projectiles && (!options.items || g_entityItemClass))
         return SnapshotEntityKind::Other;
 
     if (g_runtimeClassFallbackBudget <= 0)
@@ -226,7 +269,8 @@ SnapshotEntityKind Classify(JNIEnv* env, jobject entity, const RenderSnapshotOpt
         cacheRuntimeClass(g_entityItemClass);
         return SnapshotEntityKind::Item;
     }
-    if (options.projectiles && (className.find("Fireball") != std::string::npos || className == "ws")) {
+    if (options.projectiles && (className.find("Fireball") != std::string::npos ||
+        className == "ws" || className == "wu" || className == "ww")) {
         cacheRuntimeClass(g_fireballClass);
         return SnapshotEntityKind::Fireball;
     }
@@ -237,6 +281,34 @@ SnapshotEntityKind Classify(JNIEnv* env, jobject entity, const RenderSnapshotOpt
     if (options.projectiles && (className.find("EntityArrow") != std::string::npos || className == "wq")) {
         cacheRuntimeClass(g_arrowClass);
         return SnapshotEntityKind::Arrow;
+    }
+    if (options.projectiles && (className.find("EntitySnowball") != std::string::npos || className == "wx")) {
+        cacheRuntimeClass(g_snowballClass);
+        return SnapshotEntityKind::Snowball;
+    }
+    if (options.projectiles && (className.find("EntityEgg") != std::string::npos || className == "wz")) {
+        cacheRuntimeClass(g_eggClass);
+        return SnapshotEntityKind::Egg;
+    }
+    if (options.projectiles && (className.find("EntityPotion") != std::string::npos || className == "xc")) {
+        cacheRuntimeClass(g_potionClass);
+        return SnapshotEntityKind::Potion;
+    }
+    if (options.projectiles && (className.find("EntityExpBottle") != std::string::npos || className == "xb")) {
+        cacheRuntimeClass(g_expBottleClass);
+        return SnapshotEntityKind::ExpBottle;
+    }
+    if (options.projectiles && (className.find("EntityFishHook") != std::string::npos || className == "ur")) {
+        cacheRuntimeClass(g_fishHookClass);
+        return SnapshotEntityKind::FishHook;
+    }
+    if (options.projectiles && (className.find("EntityWitherSkull") != std::string::npos || className == "xd")) {
+        cacheRuntimeClass(g_witherSkullClass);
+        return SnapshotEntityKind::WitherSkull;
+    }
+    if (options.projectiles && (className.find("EntityThrowable") != std::string::npos || className == "wy")) {
+        cacheRuntimeClass(g_throwableClass);
+        return SnapshotEntityKind::Throwable;
     }
     return SnapshotEntityKind::Other;
 }
@@ -250,9 +322,8 @@ jobject GetEntityItem(JNIEnv* env, jobject entity) {
         const char* sigs[] = { "()Lzx;", "()Lnet/minecraft/item/ItemStack;" };
         for (const char* name : names) {
             for (const char* sig : sigs) {
-                g_getItemStack = cls ? env->GetMethodID(cls, name, sig) : nullptr;
+                g_getItemStack = MappingResolver::Method(env, cls, { name }, sig);
                 if (g_getItemStack) break;
-                ClearJni(env);
             }
             if (g_getItemStack) break;
         }
@@ -278,17 +349,15 @@ void FillItem(JNIEnv* env, jobject entity, EntitySnapshot& snap, const RenderSna
     if (cls && !g_stackDisplayName) {
         const char* names[] = { "func_82833_r", "getDisplayName", "q" };
         for (const char* name : names) {
-            g_stackDisplayName = env->GetMethodID(cls, name, "()Ljava/lang/String;");
+            g_stackDisplayName = MappingResolver::Method(env, cls, { name }, "()Ljava/lang/String;");
             if (g_stackDisplayName) break;
-            ClearJni(env);
         }
     }
     if (cls && !g_stackSizeField) {
         const char* names[] = { "field_77994_a", "stackSize", "b" };
         for (const char* name : names) {
-            g_stackSizeField = env->GetFieldID(cls, name, "I");
+            g_stackSizeField = MappingResolver::Field(env, cls, { name }, "I");
             if (g_stackSizeField) break;
-            ClearJni(env);
         }
     }
     if (options.itemLabels) {
@@ -317,9 +386,11 @@ void FillCommon(jobject entity, EntitySnapshot& snap, const RenderSnapshotOption
     snap.lastZ = snap.z;
 
     bool needsLast = (snap.kind == SnapshotEntityKind::Item && options.itemLastPosition) ||
+        (snap.kind != SnapshotEntityKind::Player && snap.kind != SnapshotEntityKind::Item && options.projectiles) ||
         (snap.kind == SnapshotEntityKind::Player &&
             (options.playerLastPosition || options.playerHealth || options.playerSkeleton || options.playerNames || options.playerFriendTarget || options.playerTeams));
     bool needsBounds = (snap.kind == SnapshotEntityKind::Item && options.itemBounds) ||
+        (snap.kind != SnapshotEntityKind::Player && snap.kind != SnapshotEntityKind::Item && options.projectiles) ||
         (snap.kind == SnapshotEntityKind::Player &&
             (options.playerBounds || options.playerHealth || options.playerSkeleton || options.playerNames || options.playerFriendTarget || options.playerTeams));
 
@@ -468,8 +539,18 @@ void RenderEntitySnapshotManager::Build(const RenderFrameContext& context) {
                 snap.motionY = Entity::GetMotionY(entity);
                 snap.motionZ = Entity::GetMotionZ(entity);
             }
-            snap.projectileLabel = snap.kind == SnapshotEntityKind::Fireball ? "Fireball" :
-                snap.kind == SnapshotEntityKind::Pearl ? "Pearl" : "Arrow";
+            switch (snap.kind) {
+            case SnapshotEntityKind::Fireball: snap.projectileLabel = "Fireball"; break;
+            case SnapshotEntityKind::Pearl: snap.projectileLabel = "Pearl"; break;
+            case SnapshotEntityKind::Arrow: snap.projectileLabel = "Arrow"; break;
+            case SnapshotEntityKind::Snowball: snap.projectileLabel = "Snowball"; break;
+            case SnapshotEntityKind::Egg: snap.projectileLabel = "Egg"; break;
+            case SnapshotEntityKind::Potion: snap.projectileLabel = "Potion"; break;
+            case SnapshotEntityKind::ExpBottle: snap.projectileLabel = "XP Bottle"; break;
+            case SnapshotEntityKind::FishHook: snap.projectileLabel = "Fish Hook"; break;
+            case SnapshotEntityKind::WitherSkull: snap.projectileLabel = "Wither Skull"; break;
+            default: snap.projectileLabel = "Projectile"; break;
+            }
             g_projectiles.push_back(snap);
         }
 

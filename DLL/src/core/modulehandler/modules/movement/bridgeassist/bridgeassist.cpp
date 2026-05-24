@@ -2,6 +2,7 @@
 #include "../../../../java/java.h"
 #include "../../../../rendering/uirendering.h"
 #include "../../../../sdk/strayCache.h"
+#include "../../../../sdk/mapping_resolver.h"
 #include "../../../../sdk/net/minecraft/client/Minecraft.h"
 #include "../../../../sdk/net/minecraft/client/entity/EntityPlayerSP.h"
 #include "../../../../sdk/net/minecraft/client/settings/GameSettings.h"
@@ -35,9 +36,8 @@ jmethodID FindMethod(JNIEnv* env, jclass clazz, const char* const* names, int na
                      const char* const* sigs, int sigCount) {
     for (int i = 0; i < nameCount; ++i) {
         for (int s = 0; s < sigCount; ++s) {
-            jmethodID method = env->GetMethodID(clazz, names[i], sigs[s]);
+            jmethodID method = MappingResolver::Method(env, clazz, { names[i] }, sigs[s]);
             if (method) return method;
-            ClearJni(env);
         }
     }
     return nullptr;
@@ -52,8 +52,7 @@ bool EnsureRuntime(JNIEnv* env, jobject world) {
 
     g_runtime.attempted = true;
 
-    jclass blockPosLocal = StrayCache::FindClass(env, "cj");
-    if (!blockPosLocal) blockPosLocal = StrayCache::FindClass(env, "net/minecraft/util/BlockPos");
+    jclass blockPosLocal = MappingResolver::ResolveClass(env, McClassId::BlockPos);
     if (!blockPosLocal) {
         Logger::Error("BridgeAssist: failed to resolve BlockPos class");
         return false;
@@ -62,7 +61,6 @@ bool EnsureRuntime(JNIEnv* env, jobject world) {
     g_runtime.blockPosCtor = env->GetMethodID(blockPosLocal, "<init>", "(III)V");
     ClearJni(env);
     if (!g_runtime.blockPosCtor) {
-        env->DeleteLocalRef(blockPosLocal);
         Logger::Error("BridgeAssist: failed to resolve BlockPos ctor");
         return false;
     }
@@ -74,13 +72,11 @@ bool EnsureRuntime(JNIEnv* env, jobject world) {
     env->DeleteLocalRef(worldClass);
 
     if (!g_runtime.isAirBlock) {
-        env->DeleteLocalRef(blockPosLocal);
         Logger::Error("BridgeAssist: failed to resolve isAirBlock");
         return false;
     }
 
     g_runtime.blockPosClass = (jclass)env->NewGlobalRef(blockPosLocal);
-    env->DeleteLocalRef(blockPosLocal);
     Logger::Info("BridgeAssist: runtime mappings resolved");
     return g_runtime.blockPosClass != nullptr;
 }
@@ -138,7 +134,7 @@ int StackSize(JNIEnv* env, jobject stack) {
     int size = 1;
     const char* names[] = { "field_77994_a", "stackSize", "b" };
     for (const char* name : names) {
-        jfieldID field = cls ? env->GetFieldID(cls, name, "I") : nullptr;
+        jfieldID field = MappingResolver::Field(env, cls, { name }, "I");
         if (!field) {
             ClearJni(env);
             continue;

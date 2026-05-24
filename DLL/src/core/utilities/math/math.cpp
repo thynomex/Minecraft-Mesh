@@ -5,8 +5,10 @@
 #include "../../sdk/net/minecraft/client/Minecraft.h"
 #include "../../sdk/net/minecraft/entity/Entity.h"
 #include "../../sdk/strayCache.h"
+#include "../../sdk/mapping_resolver.h"
 #include "imgui.h"
 #include <gl/GL.h>
+#include <algorithm>
 #include <cmath>
 #include <string>
 
@@ -23,7 +25,7 @@ static float GetFov(JNIEnv* env) {
 
     const char* names[] = { "field_74334_X", "K", "fovSetting" };
     for (const char* name : names) {
-        jfieldID field = env->GetFieldID(StrayCache::gameSettingsClass, name, "F");
+        jfieldID field = MappingResolver::Field(env, StrayCache::gameSettingsClass, { name }, "F");
         if (field) {
             cachedField = field;
             float fov = env->GetFloatField(settings, field);
@@ -69,6 +71,10 @@ static jfieldID g_renderManagerYField = nullptr;
 static jfieldID g_renderManagerZField = nullptr;
 static jfieldID g_renderManagerYawField = nullptr;
 static jfieldID g_renderManagerPitchField = nullptr;
+static jfieldID g_renderManagerField = nullptr;
+static jobject g_renderManagerReflectField = nullptr;
+static jclass g_reflectFieldClass = nullptr;
+static jmethodID g_reflectFieldGet = nullptr;
 
 static bool GetCachedViewport(GLint viewport[4]) {
     static GLint cached[4] = {};
@@ -87,18 +93,16 @@ static bool GetCachedViewport(GLint viewport[4]) {
 
 static jfieldID FindField(JNIEnv* env, jclass clazz, const char* const* names, int count, const char* sig) {
     for (int i = 0; i < count; ++i) {
-        jfieldID field = env->GetFieldID(clazz, names[i], sig);
+        jfieldID field = MappingResolver::Field(env, clazz, { names[i] }, sig);
         if (field) return field;
-        if (env->ExceptionCheck()) env->ExceptionClear();
     }
     return nullptr;
 }
 
 static jfieldID FindStaticField(JNIEnv* env, jclass clazz, const char* const* names, int count, const char* sig) {
     for (int i = 0; i < count; ++i) {
-        jfieldID field = env->GetStaticFieldID(clazz, names[i], sig);
+        jfieldID field = MappingResolver::StaticField(env, clazz, { names[i] }, sig);
         if (field) return field;
-        if (env->ExceptionCheck()) env->ExceptionClear();
     }
     return nullptr;
 }
@@ -109,19 +113,9 @@ static bool FindActiveRenderInfo(JNIEnv* env) {
     if (!env) return false;
 
     if (!g_activeRenderInfoClass) {
-        const char* classNames[] = {
-            "net/minecraft/client/renderer/ActiveRenderInfo",
-            "auz"
-        };
-        for (const char* name : classNames) {
-            jclass local = StrayCache::FindClass(env, name);
-            if (local && !env->ExceptionCheck()) {
-                g_activeRenderInfoClass = (jclass)env->NewGlobalRef(local);
-                env->DeleteLocalRef(local);
-                break;
-            }
-            if (env->ExceptionCheck()) env->ExceptionClear();
-        }
+        jclass local = MappingResolver::ResolveClass(env, McClassId::ActiveRenderInfo);
+        if (local)
+            g_activeRenderInfoClass = (jclass)env->NewGlobalRef(local);
     }
     if (!g_activeRenderInfoClass) return false;
 
@@ -177,12 +171,174 @@ static bool ClassHasField(JNIEnv* env, jclass clazz, const char* name) {
     return false;
 }
 
+static jobject GetRenderManagerField(JNIEnv* env, jobject mc) {
+    static bool attemptedDirectField = false;
+    static bool attemptedReflectField = false;
+    if (!env || !mc || !StrayCache::minecraftClass)
+        return nullptr;
+
+    if (!attemptedDirectField) {
+        attemptedDirectField = true;
+        jclass renderManagerClass = MappingResolver::ResolveClass(env, McClassId::RenderManager);
+        std::string renderManagerSig = "Lbiu;";
+        if (renderManagerClass) {
+            std::string className = MappingResolver::ClassName(env, renderManagerClass);
+            if (!className.empty()) {
+                std::replace(className.begin(), className.end(), '.', '/');
+                renderManagerSig = "L" + className + ";";
+            }
+        }
+
+        const char* names[] = { "field_175616_W", "renderManager", "aa" };
+        for (const char* name : names) {
+            g_renderManagerField = MappingResolver::Field(env, StrayCache::minecraftClass, { name }, renderManagerSig.c_str());
+            if (!g_renderManagerField && renderManagerSig != "Lbiu;")
+                g_renderManagerField = MappingResolver::Field(env, StrayCache::minecraftClass, { name }, "Lbiu;");
+            if (!g_renderManagerField)
+                g_renderManagerField = MappingResolver::Field(env, StrayCache::minecraftClass, { name },
+                    "Lnet/minecraft/client/renderer/entity/RenderManager;");
+            if (g_renderManagerField) {
+                Logger::Success((std::string("WorldToScreen: cached direct RenderManager field '") + name + "'").c_str());
+                break;
+            }
+        }
+    }
+
+    if (g_renderManagerField) {
+        jobject renderManager = env->GetObjectField(mc, g_renderManagerField);
+        if (!env->ExceptionCheck() && renderManager)
+            return renderManager;
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    }
+
+    if (!g_reflectFieldClass) {
+        jclass local = env->FindClass("java/lang/reflect/Field");
+        if (local && !env->ExceptionCheck()) {
+            g_reflectFieldClass = (jclass)env->NewGlobalRef(local);
+            env->DeleteLocalRef(local);
+        }
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    }
+    if (!g_reflectFieldGet && g_reflectFieldClass) {
+        g_reflectFieldGet = env->GetMethodID(g_reflectFieldClass, "get", "(Ljava/lang/Object;)Ljava/lang/Object;");
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    }
+
+    if (!attemptedReflectField && !g_renderManagerReflectField) {
+        attemptedReflectField = true;
+        jclass classClass = env->FindClass("java/lang/Class");
+        jclass fieldClass = env->FindClass("java/lang/reflect/Field");
+        jmethodID getDeclaredFields = classClass ? env->GetMethodID(classClass, "getDeclaredFields", "()[Ljava/lang/reflect/Field;") : nullptr;
+        jmethodID getName = fieldClass ? env->GetMethodID(fieldClass, "getName", "()Ljava/lang/String;") : nullptr;
+        jmethodID getType = fieldClass ? env->GetMethodID(fieldClass, "getType", "()Ljava/lang/Class;") : nullptr;
+        jmethodID setAccessible = fieldClass ? env->GetMethodID(fieldClass, "setAccessible", "(Z)V") : nullptr;
+        jclass renderManagerClass = MappingResolver::ResolveClass(env, McClassId::RenderManager);
+
+        jobjectArray fields = (classClass && getDeclaredFields) ?
+            (jobjectArray)env->CallObjectMethod(StrayCache::minecraftClass, getDeclaredFields) : nullptr;
+        if (fields && !env->ExceptionCheck()) {
+            jint count = env->GetArrayLength(fields);
+            for (jint i = 0; i < count; ++i) {
+                jobject field = env->GetObjectArrayElement(fields, i);
+                if (!field) continue;
+
+                jclass type = getType ? (jclass)env->CallObjectMethod(field, getType) : nullptr;
+                bool renderManagerLike = type &&
+                    ((renderManagerClass && env->IsAssignableFrom(type, renderManagerClass)) ||
+                     ClassHasField(env, type, "field_78725_b") ||
+                     ClassHasField(env, type, "field_78730_l") ||
+                     ClassHasField(env, type, "viewerPosX") ||
+                     ClassHasField(env, type, "renderPosX") ||
+                     ClassHasField(env, type, "o") ||
+                     ClassHasField(env, type, "h"));
+
+                if (renderManagerLike) {
+                    if (setAccessible)
+                        env->CallVoidMethod(field, setAccessible, JNI_TRUE);
+                    g_renderManagerReflectField = env->NewGlobalRef(field);
+
+                    std::string name = "unknown";
+                    jstring jname = getName ? (jstring)env->CallObjectMethod(field, getName) : nullptr;
+                    if (jname) {
+                        const char* chars = env->GetStringUTFChars(jname, nullptr);
+                        if (chars) name = chars;
+                        if (chars) env->ReleaseStringUTFChars(jname, chars);
+                        env->DeleteLocalRef(jname);
+                    }
+                    Logger::Success(("WorldToScreen: cached reflected RenderManager field '" + name + "'").c_str());
+                    if (type) env->DeleteLocalRef(type);
+                    env->DeleteLocalRef(field);
+                    break;
+                }
+
+                if (type) env->DeleteLocalRef(type);
+                env->DeleteLocalRef(field);
+            }
+            env->DeleteLocalRef(fields);
+        } else if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+        }
+
+        if (fieldClass) env->DeleteLocalRef(fieldClass);
+        if (classClass) env->DeleteLocalRef(classClass);
+    }
+
+    if (g_renderManagerReflectField && g_reflectFieldGet) {
+        jobject renderManager = env->CallObjectMethod(g_renderManagerReflectField, g_reflectFieldGet, mc);
+        if (!env->ExceptionCheck() && renderManager)
+            return renderManager;
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    }
+
+    return nullptr;
+}
+
 static jobject GetRenderManager(JNIEnv* env) {
+    static jmethodID directMethod = nullptr;
     static jobject renderManagerMethod = nullptr;
+    static bool attemptedDirect = false;
     if (!env || !StrayCache::minecraftClass) return nullptr;
 
     jobject mc = Minecraft::GetInstance();
     if (!mc) return nullptr;
+
+    jobject renderManagerFromField = GetRenderManagerField(env, mc);
+    if (renderManagerFromField)
+        return renderManagerFromField;
+
+    if (!attemptedDirect) {
+        attemptedDirect = true;
+        jclass renderManagerClass = MappingResolver::ResolveClass(env, McClassId::RenderManager);
+        std::string renderManagerSig = "()Lbiu;";
+        if (renderManagerClass) {
+            std::string className = MappingResolver::ClassName(env, renderManagerClass);
+            if (!className.empty()) {
+                std::replace(className.begin(), className.end(), '.', '/');
+                renderManagerSig = "()L" + className + ";";
+            }
+        }
+
+        const char* names[] = { "func_175598_ae", "getRenderManager", "af" };
+        for (const char* name : names) {
+            directMethod = MappingResolver::Method(env, StrayCache::minecraftClass, { name }, renderManagerSig.c_str());
+            if (!directMethod && renderManagerSig != "()Lbiu;")
+                directMethod = MappingResolver::Method(env, StrayCache::minecraftClass, { name }, "()Lbiu;");
+            if (!directMethod)
+                directMethod = MappingResolver::Method(env, StrayCache::minecraftClass, { name },
+                    "()Lnet/minecraft/client/renderer/entity/RenderManager;");
+            if (directMethod) {
+                Logger::Success((std::string("WorldToScreen: cached direct RenderManager method '") + name + "'").c_str());
+                break;
+            }
+        }
+    }
+
+    if (directMethod) {
+        jobject renderManager = env->CallObjectMethod(mc, directMethod);
+        if (!env->ExceptionCheck() && renderManager)
+            return renderManager;
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    }
 
     if (!renderManagerMethod) {
         jclass classClass = env->FindClass("java/lang/Class");
@@ -211,9 +367,12 @@ static jobject GetRenderManager(JNIEnv* env) {
 
                 jclass returnType = (jclass)env->CallObjectMethod(method, getReturnType);
                 bool renderManagerLike = returnType &&
-                    (ClassHasField(env, returnType, "field_78725_b") || ClassHasField(env, returnType, "viewerPosX"));
+                    (ClassHasField(env, returnType, "field_78725_b") ||
+                     ClassHasField(env, returnType, "viewerPosX") ||
+                     ClassHasField(env, returnType, "renderPosX") ||
+                     ClassHasField(env, returnType, "o"));
 
-                bool nameMatch = name == "func_175598_ae" || name == "getRenderManager";
+                bool nameMatch = name == "func_175598_ae" || name == "getRenderManager" || name == "af";
                 if (noParams && (renderManagerLike || nameMatch)) {
                     env->CallVoidMethod(method, setAccessible, JNI_TRUE);
                     renderManagerMethod = env->NewGlobalRef(method);
@@ -275,14 +434,14 @@ static CameraState GetCameraState(JNIEnv* env) {
         const char* xNames[] = { "field_78725_b", "renderPosX", "o", "viewerPosX", "field_78730_l", "h" };
         const char* yNames[] = { "field_78726_c", "renderPosY", "p", "viewerPosY", "field_78731_m", "i" };
         const char* zNames[] = { "field_78723_d", "renderPosZ", "q", "viewerPosZ", "field_78728_n", "j" };
-        const char* yawNames[] = { "field_78735_i", "playerViewY" };
-        const char* pitchNames[] = { "field_78732_j", "playerViewX" };
+        const char* yawNames[] = { "field_78735_i", "playerViewY", "e" };
+        const char* pitchNames[] = { "field_78732_j", "playerViewX", "f" };
 
         if (!g_renderManagerXField) g_renderManagerXField = FindField(env, rmClass, xNames, 6, "D");
         if (!g_renderManagerYField) g_renderManagerYField = FindField(env, rmClass, yNames, 6, "D");
         if (!g_renderManagerZField) g_renderManagerZField = FindField(env, rmClass, zNames, 6, "D");
-        if (!g_renderManagerYawField) g_renderManagerYawField = FindField(env, rmClass, yawNames, 2, "F");
-        if (!g_renderManagerPitchField) g_renderManagerPitchField = FindField(env, rmClass, pitchNames, 2, "F");
+        if (!g_renderManagerYawField) g_renderManagerYawField = FindField(env, rmClass, yawNames, 3, "F");
+        if (!g_renderManagerPitchField) g_renderManagerPitchField = FindField(env, rmClass, pitchNames, 3, "F");
 
         if (g_renderManagerXField && g_renderManagerYField && g_renderManagerZField) {
             camera.x = env->GetDoubleField(renderManager, g_renderManagerXField);

@@ -1,6 +1,7 @@
 #include "EntityLivingBase.h"
 #include "../../../../java/java.h"
 #include "../../../strayCache.h"
+#include "../../../mapping_resolver.h"
 #include <cmath>
 
 // MCP 1.8.9 SRG mappings:
@@ -14,33 +15,41 @@
 // Health is on EntityLivingBase (pr) via getHealth() method
 
 static jfieldID FindLivingFloatField(JNIEnv* env, const char* const* names, int count) {
-    if (!env || !StrayCache::entityLivingBaseClass) return nullptr;
+    if (!env) return nullptr;
+    jclass clazz = MappingResolver::ResolveClass(env, McClassId::EntityLivingBase);
+    if (!clazz) clazz = StrayCache::entityLivingBaseClass;
+    if (!clazz) return nullptr;
     for (int i = 0; i < count; ++i) {
-        jfieldID field = env->GetFieldID(StrayCache::entityLivingBaseClass, names[i], "F");
+        jfieldID field = MappingResolver::Field(env, clazz, { names[i] }, "F");
         if (field) return field;
-        if (env->ExceptionCheck()) env->ExceptionClear();
     }
     return nullptr;
 }
 
 static jfieldID FindEntityDoubleField(JNIEnv* env, const char* const* names, int count) {
-    if (!env || !StrayCache::entityClass) return nullptr;
+    if (!env) return nullptr;
+    jclass clazz = MappingResolver::ResolveClass(env, McClassId::Entity);
+    if (!clazz) clazz = StrayCache::entityClass;
+    if (!clazz) return nullptr;
     for (int i = 0; i < count; ++i) {
-        jfieldID field = env->GetFieldID(StrayCache::entityClass, names[i], "D");
+        jfieldID field = MappingResolver::Field(env, clazz, { names[i] }, "D");
         if (field) return field;
-        if (env->ExceptionCheck()) env->ExceptionClear();
     }
     return nullptr;
 }
 
 static jfieldID FindEntityIntField(JNIEnv* env, const char* const* names, int count) {
-    jclass classes[] = { StrayCache::entityLivingBaseClass, StrayCache::entityClass };
+    jclass classes[] = {
+        MappingResolver::ResolveClass(env, McClassId::EntityLivingBase),
+        MappingResolver::ResolveClass(env, McClassId::Entity),
+        StrayCache::entityLivingBaseClass,
+        StrayCache::entityClass
+    };
     for (jclass clazz : classes) {
         if (!clazz) continue;
         for (int i = 0; i < count; ++i) {
-            jfieldID field = env->GetFieldID(clazz, names[i], "I");
+            jfieldID field = MappingResolver::Field(env, clazz, { names[i] }, "I");
             if (field) return field;
-            if (env->ExceptionCheck()) env->ExceptionClear();
         }
     }
     return nullptr;
@@ -68,9 +77,10 @@ float EntityLivingBase::GetHealth(jobject entity) {
     if (!method) {
         const char* names[] = { "getHealth", "func_110143_aJ" };
         for (const char* name : names) {
-            method = StrayCache::entityLivingBaseClass ? env->GetMethodID(StrayCache::entityLivingBaseClass, name, "()F") : nullptr;
+            method = MappingResolver::Method(env, MappingResolver::ResolveClass(env, McClassId::EntityLivingBase), { name }, "()F");
+            if (!method)
+                method = MappingResolver::Method(env, StrayCache::entityLivingBaseClass, { name }, "()F");
             if (method) break;
-            if (env->ExceptionCheck()) env->ExceptionClear();
         }
     }
     if (method) {
@@ -91,9 +101,10 @@ float EntityLivingBase::GetMaxHealth(jobject entity) {
     if (!method) {
         const char* names[] = { "getMaxHealth", "func_110138_aP" };
         for (const char* name : names) {
-            method = StrayCache::entityLivingBaseClass ? env->GetMethodID(StrayCache::entityLivingBaseClass, name, "()F") : nullptr;
+            method = MappingResolver::Method(env, MappingResolver::ResolveClass(env, McClassId::EntityLivingBase), { name }, "()F");
+            if (!method)
+                method = MappingResolver::Method(env, StrayCache::entityLivingBaseClass, { name }, "()F");
             if (method) break;
-            if (env->ExceptionCheck()) env->ExceptionClear();
         }
     }
     if (method) {
@@ -242,9 +253,10 @@ float EntityLivingBase::GetSwingProgress(jobject entity, float partialTicks) {
     if (!method) {
         const char* names[] = { "func_70678_g", "getSwingProgress" };
         for (const char* name : names) {
-            method = env->GetMethodID(StrayCache::entityLivingBaseClass, name, "(F)F");
+            method = MappingResolver::Method(env, MappingResolver::ResolveClass(env, McClassId::EntityLivingBase), { name }, "(F)F");
+            if (!method)
+                method = MappingResolver::Method(env, StrayCache::entityLivingBaseClass, { name }, "(F)F");
             if (method) break;
-            if (env->ExceptionCheck()) env->ExceptionClear();
         }
     }
     if (!method) return 0.0f;

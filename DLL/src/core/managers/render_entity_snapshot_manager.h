@@ -10,6 +10,13 @@ enum class SnapshotEntityKind {
     Fireball,
     Pearl,
     Arrow,
+    Snowball,
+    Egg,
+    Potion,
+    ExpBottle,
+    FishHook,
+    WitherSkull,
+    Throwable,
     Other
 };
 
