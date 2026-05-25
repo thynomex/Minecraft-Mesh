@@ -4,6 +4,7 @@
 #include <chrono>
 #include <random>
 #include <vector>
+#include <deque>
 #include <cstdint>
 #include <Windows.h>
 
@@ -29,8 +30,6 @@ public:
     bool m_simulateExhaust = true;
     bool m_onlyWhileHolding = true;
     bool m_breakBlocks = true;
-    bool m_blockHit = false;
-    int  m_blockHitMs = 50;
     bool m_weaponsOnly = false;
     bool m_stopWhileEating = true;   // Stop right-clicking while eating/drinking
     
@@ -48,6 +47,12 @@ private:
     int m_nextRightDelayMs = 0;
     bool m_pendingButterflyClick = false;
     std::chrono::steady_clock::time_point m_pendingButterflyTime;
+    bool m_leftWasHeld = false;
+    bool m_rightWasHeld = false;
+    std::deque<std::chrono::steady_clock::time_point> m_leftClickWindow;
+    std::deque<std::chrono::steady_clock::time_point> m_rightClickWindow;
+    bool m_hasLastRecordedClick = false;
+    std::chrono::steady_clock::time_point m_lastRecordedClickTime;
     
     // ─── Randomization system (ToadClient-style) ───────────────────────────────
     // Delays are split into mouse-down delay and mouse-up delay.
@@ -126,12 +131,6 @@ private:
     PendingRelease m_pendingLeftRelease;
     PendingRelease m_pendingRightRelease;
     
-    // Block-hit state
-    bool m_blockHitTimerStarted = false;
-    bool m_blockHitAllowed = true;
-    std::chrono::steady_clock::time_point m_blockHitStartTime;
-    int m_blockHitRandMs = 50;
-    
     // Session stats
     int m_clickCount = 0;
     std::chrono::steady_clock::time_point m_sessionStart;
@@ -146,6 +145,12 @@ private:
     void UpdateRandVars();
     void ApplyInconsistencies(std::vector<Inconsistency>& incs);
     int ApplyExhaustion(int delayMs);
+    int GenerateCycleDelayMs(int clicksInCycle);
+    int GenerateButterflyGapMs(int cycleDelayMs);
+    bool TryFireInternalClick(bool leftButton, std::chrono::steady_clock::time_point now);
+    int CountRecentClicks(bool leftButton, std::chrono::steady_clock::time_point now) const;
+    void TrimClickWindow(std::deque<std::chrono::steady_clock::time_point>& window,
+                         std::chrono::steady_clock::time_point now) const;
     
     bool MouseDown(bool leftButton);
     void MouseUp(bool leftButton);

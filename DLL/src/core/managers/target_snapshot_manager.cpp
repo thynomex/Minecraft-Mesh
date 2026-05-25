@@ -108,9 +108,14 @@ void TargetSnapshotManager::BuildForTick(const TargetQuery& query) {
 
         TargetCandidate candidate{};
         if (valid) {
+            candidate.entityId = Entity::GetEntityId(entity);
             candidate.x = Entity::GetPosX(entity);
             candidate.y = Entity::GetPosY(entity);
             candidate.z = Entity::GetPosZ(entity);
+            candidate.width = Entity::GetWidth(entity);
+            candidate.height = Entity::GetHeight(entity);
+            if (candidate.width <= 0.01f) candidate.width = 0.6f;
+            if (candidate.height <= 0.01f) candidate.height = 1.8f;
             double dx = candidate.x - lx;
             double dy = candidate.y - ly;
             double dz = candidate.z - lz;
@@ -144,7 +149,10 @@ void TargetSnapshotManager::BuildForTick(const TargetQuery& query) {
         }
 
         if (valid) {
-            candidate.eyeY = candidate.y + Entity::GetEyeHeight(entity) * 0.75;
+            candidate.health = EntityLivingBase::GetHealth(entity);
+            candidate.maxHealth = EntityLivingBase::GetMaxHealth(entity);
+            if (candidate.maxHealth <= 0.0f) candidate.maxHealth = 20.0f;
+            candidate.eyeY = candidate.y + candidate.height * 0.72;
             double dx = candidate.x - lx;
             double dy = candidate.eyeY - ley;
             double dz = candidate.z - lz;
@@ -155,8 +163,6 @@ void TargetSnapshotManager::BuildForTick(const TargetQuery& query) {
             candidate.pitchDelta = WrapAngle(targetPitch - localPitch);
             candidate.angleScore = std::sqrt(candidate.yawDelta * candidate.yawDelta + candidate.pitchDelta * candidate.pitchDelta);
             if (candidate.angleScore <= query.fov * 0.5f) {
-                if (query.sortMode == 2)
-                    candidate.health = EntityLivingBase::GetHealth(entity);
                 g_candidates.push_back(candidate);
             }
         }
@@ -200,6 +206,10 @@ bool TargetSnapshotManager::FindBest(const TargetQuery& query, TargetCandidate& 
         }
     }
     return found;
+}
+
+const std::vector<TargetCandidate>& TargetSnapshotManager::Candidates() {
+    return g_candidates;
 }
 
 jobject TargetSnapshotManager::ResolveEntity(const TargetCandidate& candidate) {

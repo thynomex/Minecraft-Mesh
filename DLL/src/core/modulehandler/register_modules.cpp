@@ -5,6 +5,7 @@
 #include "modules/movement/bridgeassist/bridgeassist.h"
 #include "modules/combat/velocity/velocity.h"
 #include "modules/combat/autoclicker/autoclicker.h"
+#include "modules/combat/blockhit/blockhit.h"
 #include "modules/combat/aimassist/aimassist.h"
 #include "modules/combat/sprintreset/sprintreset.h"
 #include "modules/combat/hitselect/hitselect.h"
@@ -29,6 +30,7 @@ void RegisterModules() {
     // Combat
     ModuleManager::RegisterModule(std::make_shared<Velocity>());
     ModuleManager::RegisterModule(std::make_shared<AutoClicker>());
+    ModuleManager::RegisterModule(std::make_shared<BlockHit>());
     ModuleManager::RegisterModule(std::make_shared<AimAssist>());
     ModuleManager::RegisterModule(std::make_shared<SprintReset>());
     ModuleManager::RegisterModule(std::make_shared<HitSelect>());

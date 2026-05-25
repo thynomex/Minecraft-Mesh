@@ -1,4 +1,5 @@
 #include "autoclicker.h"
+#include "../blockhit/blockhit.h"
 #include "../hitselect/hitselect.h"
 #include "../../../../sdk/mapping_resolver.h"
 #include "../../../../sdk/net/minecraft/client/Minecraft.h"
@@ -119,45 +120,36 @@ namespace {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// ToadClient-Style Clicker Engine
+// Bounded Click Scheduler
 // ═══════════════════════════════════════════════════════════════════════════════
-// This implementation is based on the ToadClient autoclicker architecture.
-// Key differences from the old version:
+// CPS is enforced by two layers:
+//   1. Cycle spacing generated from the selected CPS range.
+//   2. A rolling one-second click budget so burst patterns cannot exceed max CPS.
 //
-//   1. SPLIT TIMING — mouse-down and mouse-up each get their own delay + 
-//      inconsistency set. Real humans have asymmetric click timing where
-//      the press and release are independently variable.
-//
-//   2. INCONSISTENCY SYSTEM — Instead of generating a new random delay every
-//      click, we use a base delay range with occasional "inconsistency spikes"
-//      that add or subtract time. This produces more natural-looking stats
-//      because most clicks cluster around the mean with periodic outliers,
-//      matching how real finger muscles work.
-//
-//   3. BOOST/DROP SYSTEM — CPS temporarily ramps up (boost) or down (drop)
-//      over several clicks with smooth transitions. Real players speed up
-//      when excited and slow down when tired, in multi-click waves rather
-//      than per-click randomness.
-//
-//   4. DELAY COMPENSATION — Measures how long the computation took between
-//      m_start and m_end, then subtracts it from the sleep duration. This
-//      prevents accumulated drift from JNI calls and game state checks.
-//
-//   5. NON-BLOCKING RELEASES — Mouse-up messages are scheduled for future
-//      frames instead of blocking the render thread with Sleep().
+// Butterfly mode is treated as a two-click cycle. The second click can happen in
+// a short human-like burst, but the next cycle is delayed long enough that the
+// total clicks per second still stay inside the configured limit.
 // ═══════════════════════════════════════════════════════════════════════════════
 
 void AutoClicker::OnEnable() {
-    Logger::Info("AutoClicker enabled (ToadClient engine)");
+    Logger::Info("AutoClicker enabled (bounded scheduler)");
     m_rng.seed((unsigned int)std::chrono::steady_clock::now().time_since_epoch().count());
+    auto now = std::chrono::steady_clock::now();
     m_clickCount = 0;
-    m_sessionStart = std::chrono::steady_clock::now();
+    m_sessionStart = now;
     m_recentDelays.clear();
+    m_leftClickWindow.clear();
+    m_rightClickWindow.clear();
     m_pendingLeftRelease.active = false;
     m_pendingRightRelease.active = false;
     m_pendingButterflyClick = false;
-    m_blockHitTimerStarted = false;
-    m_blockHitAllowed = true;
+    m_leftWasHeld = false;
+    m_rightWasHeld = false;
+    m_hasLastRecordedClick = false;
+    m_lastLeftClickTime = now;
+    m_lastRightClickTime = now;
+    m_nextLeftDelayMs = 0;
+    m_nextRightDelayMs = 0;
     m_inconsistencyDelay = 0.f;
     
     // Initialize inconsistencies — these match ToadClient's tuned values
@@ -193,9 +185,14 @@ void AutoClicker::OnEnable() {
 void AutoClicker::OnDisable() {
     Logger::Info("AutoClicker disabled");
     m_recentDelays.clear();
+    m_leftClickWindow.clear();
+    m_rightClickWindow.clear();
     m_pendingLeftRelease.active = false;
     m_pendingRightRelease.active = false;
     m_pendingButterflyClick = false;
+    m_leftWasHeld = false;
+    m_rightWasHeld = false;
+    m_hasLastRecordedClick = false;
     
     // Reset all boosts
     for (auto& b : m_boosts) b.Reset(m_rng);
@@ -207,6 +204,10 @@ void AutoClicker::OnDisable() {
 // Delays are split in half: one half for mouse-down, one for mouse-up.
 // This means total interval = down_delay + up_delay = full click cycle.
 void AutoClicker::UpdateDelaysFromCps() {
+    m_cpsMin = std::clamp(m_cpsMin, 1.0f, 20.0f);
+    m_cpsMax = std::clamp(m_cpsMax, 1.0f, 20.0f);
+    if (m_cpsMin > m_cpsMax)
+        m_cpsMax = m_cpsMin;
     float minDelay = (1000.f / m_cpsMax) / 2.f;
     float maxDelay = (1000.f / m_cpsMin) / 2.f;
     m_baseMinDelay = minDelay;
@@ -344,6 +345,90 @@ int AutoClicker::ApplyExhaustion(int delayMs) {
         delayMs += extra(m_rng);
     }
     return delayMs;
+}
+
+int AutoClicker::GenerateCycleDelayMs(int clicksInCycle) {
+    clicksInCycle = std::max(1, clicksInCycle);
+    float minCps = std::clamp(m_cpsMin, 1.0f, 20.0f);
+    float maxCps = std::clamp(m_cpsMax, minCps, 20.0f);
+
+    float targetCps = m_randomize ? RandFloat(minCps, maxCps) : ((minCps + maxCps) * 0.5f);
+    targetCps = std::clamp(targetCps, minCps, maxCps);
+
+    float delay = (1000.0f * (float)clicksInCycle) / targetCps;
+    if (m_randomize) {
+        float jitter = RandFloat(-0.045f, 0.045f);
+        delay += delay * jitter;
+    }
+
+    if (m_simulateExhaust) {
+        std::uniform_int_distribution<int> chance(0, 99);
+        if (chance(m_rng) < 5)
+            delay += RandFloat(35.0f, 110.0f);
+    }
+
+    float minAllowed = (1000.0f * (float)clicksInCycle) / maxCps;
+    float maxAllowed = (1000.0f * (float)clicksInCycle) / minCps;
+    if (m_simulateExhaust)
+        maxAllowed += 125.0f;
+
+    return (int)std::round(std::clamp(delay, minAllowed, maxAllowed));
+}
+
+int AutoClicker::GenerateButterflyGapMs(int cycleDelayMs) {
+    int gap = m_randomize ? RandInt(34.0f, 58.0f) : 45;
+    int maxGap = std::max(18, cycleDelayMs - 35);
+    return std::clamp(gap, 18, maxGap);
+}
+
+void AutoClicker::TrimClickWindow(std::deque<std::chrono::steady_clock::time_point>& window,
+                                  std::chrono::steady_clock::time_point now) const {
+    while (!window.empty() &&
+           std::chrono::duration_cast<std::chrono::milliseconds>(now - window.front()).count() >= 1000) {
+        window.pop_front();
+    }
+}
+
+int AutoClicker::CountRecentClicks(bool leftButton, std::chrono::steady_clock::time_point now) const {
+    const auto& window = leftButton ? m_leftClickWindow : m_rightClickWindow;
+    int count = 0;
+    for (const auto& clickTime : window) {
+        if (std::chrono::duration_cast<std::chrono::milliseconds>(now - clickTime).count() < 1000)
+            ++count;
+    }
+    return count;
+}
+
+bool AutoClicker::TryFireInternalClick(bool leftButton, std::chrono::steady_clock::time_point now) {
+    auto& window = leftButton ? m_leftClickWindow : m_rightClickWindow;
+    TrimClickWindow(window, now);
+
+    int maxClicksPerSecond = std::max(1, (int)std::floor(std::clamp(m_cpsMax, 1.0f, 20.0f)));
+    if ((int)window.size() >= maxClicksPerSecond)
+        return false;
+
+    if (leftButton)
+        InternalLeftClick();
+    else
+        InternalRightClick();
+    if (leftButton)
+        BlockHit::NotifyAttack(now);
+
+    window.push_back(now);
+    ++m_clickCount;
+
+    if (m_hasLastRecordedClick) {
+        float intervalMs = (float)std::chrono::duration_cast<std::chrono::milliseconds>(
+            now - m_lastRecordedClickTime).count();
+        if (intervalMs >= 0.0f) {
+            m_recentDelays.push_back(intervalMs);
+            if (m_recentDelays.size() > MAX_HISTORY)
+                m_recentDelays.erase(m_recentDelays.begin());
+        }
+    }
+    m_lastRecordedClickTime = now;
+    m_hasLastRecordedClick = true;
+    return true;
 }
 
 // ─── Mouse Down: generate delay, apply inconsistencies, execute internal click
@@ -570,132 +655,88 @@ void AutoClicker::OnUpdate() {
     if (!IsMinecraftFocused()) return;
     
     auto now = std::chrono::steady_clock::now();
-    
-    // ─── Process block-hit timer ─────────────────────────────────────────────
-    if (m_blockHitTimerStarted) {
-        auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-            now - m_blockHitStartTime).count();
-        if (elapsed >= m_blockHitRandMs) {
-            HWND mcHwnd = UIRendering::g_gameHwnd;
-            if (mcHwnd) {
-                POINT pt;
-                GetCursorPos(&pt);
-                ScreenToClient(mcHwnd, &pt);
-                PostMessage(mcHwnd, WM_RBUTTONUP, 0, MAKELPARAM(pt.x, pt.y));
-            }
-            m_blockHitTimerStarted = false;
-            m_blockHitAllowed = true;
-        }
-    }
+    TrimClickWindow(m_leftClickWindow, now);
+    TrimClickWindow(m_rightClickWindow, now);
     
     // ─── Left Click ──────────────────────────────────────────────────────────
-    if (m_leftClick && (GetAsyncKeyState(VK_LBUTTON) & 0x8000)) {
-        if (m_weaponsOnly && !IsHoldingWeapon()) return;
-        if (m_breakBlocks && IsLookingAtBlock()) return;
-
-        if (m_pendingButterflyClick && now >= m_pendingButterflyTime) {
-            InternalLeftClick();
-            m_clickCount++;
+    bool leftHeld = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+    if (m_leftClick && leftHeld) {
+        if (!m_leftWasHeld) {
+            m_leftWasHeld = true;
+            m_lastLeftClickTime = now;
+            m_nextLeftDelayMs = 0;
             m_pendingButterflyClick = false;
         }
-        
-        auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-            now - m_lastLeftClickTime).count();
-        
-        if (elapsedMs >= m_nextLeftDelayMs) {
-            // Reset edited delays
-            m_editedMinDelay = m_baseMinDelay;
-            m_editedMaxDelay = m_baseMaxDelay;
-            
-            // Fire internal click instantly (no sleep)
-            bool firedClick = !HitSelect::ShouldCancelClick();
-            if (firedClick) {
-                InternalLeftClick();
-                m_clickCount++;
-            }
-            if (firedClick && m_clickPattern == 1) {
-                std::uniform_int_distribution<int> gap(35, 65);
-                m_pendingButterflyClick = true;
-                m_pendingButterflyTime = now + std::chrono::milliseconds(gap(m_rng));
-            }
-            
-            // Generate next delay using ToadClient randomization
-            float downDelay = RandFloat(m_editedMinDelay, m_editedMaxDelay);
-            ApplyInconsistencies(m_downInconsistencies);
-            float upDelay = RandFloat(m_editedMinDelay, m_editedMaxDelay);
-            ApplyInconsistencies(m_upInconsistencies);
-            
-            int totalDelay = ApplyExhaustion((int)(downDelay + upDelay + m_inconsistencyDelay));
-            if (totalDelay < 35) totalDelay = 35;
-            if (totalDelay > 1000) totalDelay = 1000;
-            
-            m_nextLeftDelayMs = totalDelay;
-            m_lastLeftClickTime = now;
-            
-            m_recentDelays.push_back((float)totalDelay);
-            if (m_recentDelays.size() > MAX_HISTORY)
-                m_recentDelays.erase(m_recentDelays.begin());
-            
-            UpdateRandVars();
-            
-            // Block-hit after clicking
-            if (m_blockHit && !m_blockHitTimerStarted && m_blockHitAllowed) {
-                if (IsHoldingWeapon() && !IsLookingAtBlock()) {
-                    HWND mcHwnd = UIRendering::g_gameHwnd;
-                    if (mcHwnd) {
-                        POINT pt;
-                        GetCursorPos(&pt);
-                        ScreenToClient(mcHwnd, &pt);
-                        PostMessage(mcHwnd, WM_RBUTTONDOWN, MK_RBUTTON, MAKELPARAM(pt.x, pt.y));
-                        m_blockHitRandMs = RandInt((float)m_blockHitMs - 5.0f, (float)m_blockHitMs + 5.0f);
-                        m_blockHitStartTime = now;
-                        m_blockHitTimerStarted = true;
-                        m_blockHitAllowed = false;
-                    }
+
+        bool leftAllowed = true;
+        if (m_weaponsOnly && !IsHoldingWeapon()) leftAllowed = false;
+        if (leftAllowed && m_breakBlocks && IsLookingAtBlock()) leftAllowed = false;
+
+        if (leftAllowed && m_pendingButterflyClick && now >= m_pendingButterflyTime) {
+            if (!HitSelect::ShouldCancelClick())
+                TryFireInternalClick(true, now);
+            m_pendingButterflyClick = false;
+        }
+
+        if (leftAllowed) {
+            auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                now - m_lastLeftClickTime).count();
+
+            if (elapsedMs >= m_nextLeftDelayMs) {
+                bool firedClick = false;
+                if (!HitSelect::ShouldCancelClick())
+                    firedClick = TryFireInternalClick(true, now);
+
+                int clicksInCycle = (m_clickPattern == 1) ? 2 : 1;
+                int cycleDelayMs = firedClick ? GenerateCycleDelayMs(clicksInCycle) : 10;
+                m_nextLeftDelayMs = cycleDelayMs;
+                m_lastLeftClickTime = now;
+
+                if (firedClick && m_clickPattern == 1) {
+                    m_pendingButterflyClick = true;
+                    m_pendingButterflyTime = now + std::chrono::milliseconds(GenerateButterflyGapMs(cycleDelayMs));
                 }
             }
+        } else {
+            m_pendingButterflyClick = false;
+            m_lastLeftClickTime = now;
         }
     } else {
         m_lastLeftClickTime = now;
         m_pendingButterflyClick = false;
+        m_leftWasHeld = false;
     }
     
     // ─── Right Click ─────────────────────────────────────────────────────────
-    if (m_rightClick && (GetAsyncKeyState(VK_RBUTTON) & 0x8000)) {
-        if (m_stopWhileEating && IsPlayerUsingItem()) return;
-        
-        auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-            now - m_lastRightClickTime).count();
-        
-        if (elapsedMs >= m_nextRightDelayMs) {
-            m_editedMinDelay = m_baseMinDelay;
-            m_editedMaxDelay = m_baseMaxDelay;
-            
-            InternalRightClick();
-            m_clickCount++;
-            
-            float downDelay = RandFloat(m_editedMinDelay, m_editedMaxDelay);
-            ApplyInconsistencies(m_downInconsistencies);
-            float upDelay = RandFloat(m_editedMinDelay, m_editedMaxDelay);
-            ApplyInconsistencies(m_upInconsistencies);
-            
-            int totalDelay = ApplyExhaustion((int)(downDelay + upDelay + m_inconsistencyDelay));
-            if (totalDelay < 35) totalDelay = 35;
-            if (totalDelay > 1000) totalDelay = 1000;
-            
-            m_nextRightDelayMs = totalDelay;
+    bool rightHeld = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
+    if (m_rightClick && rightHeld) {
+        if (!m_rightWasHeld) {
+            m_rightWasHeld = true;
             m_lastRightClickTime = now;
-            
-            UpdateRandVars();
+            m_nextRightDelayMs = 0;
+        }
+
+        if (!(m_stopWhileEating && IsPlayerUsingItem())) {
+            auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                now - m_lastRightClickTime).count();
+
+            if (elapsedMs >= m_nextRightDelayMs) {
+                bool firedClick = TryFireInternalClick(false, now);
+                m_nextRightDelayMs = firedClick ? GenerateCycleDelayMs(1) : 10;
+                m_lastRightClickTime = now;
+            }
+        } else {
+            m_lastRightClickTime = now;
         }
     } else {
         m_lastRightClickTime = now;
+        m_rightWasHeld = false;
     }
 }
 
 // ─── ImGui Settings Panel ─────────────────────────────────────────────────────
 void AutoClicker::DrawSettings() {
-    ImGui::TextWrapped("Automated clicking with ToadClient-style timing engine.");
+    ImGui::TextWrapped("Automated clicking with a bounded CPS scheduler.");
     ImGui::Spacing();
     
     // CPS Range
@@ -751,35 +792,24 @@ void AutoClicker::DrawSettings() {
     ImGui::Separator();
     ImGui::Spacing();
     
-    // Block hit
-    ImGui::Checkbox("Block Hit", &m_blockHit);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Briefly block after hitting an entity with a sword");
-    
-    if (m_blockHit) {
-        ImGui::Indent();
-        ImGui::SetNextItemWidth(150);
-        ImGui::SliderInt("Hold Duration (ms)", &m_blockHitMs, 20, 150);
-        ImGui::Unindent();
-    }
-    
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::Spacing();
-    
     // Live stats
-    if (m_data.enabled && !m_recentDelays.empty()) {
-        float avgDelay = 0;
-        for (float d : m_recentDelays) avgDelay += d;
-        avgDelay /= (float)m_recentDelays.size();
-        // Each click cycle = down + up = 2 * avgDelay
-        float effectiveCps = 1000.f / (avgDelay * 2.f);
-        
+    if (m_data.enabled) {
+        auto now = std::chrono::steady_clock::now();
+        int leftCps = CountRecentClicks(true, now);
+        int rightCps = CountRecentClicks(false, now);
+        float avgInterval = 0.0f;
+        if (!m_recentDelays.empty()) {
+            for (float d : m_recentDelays) avgInterval += d;
+            avgInterval /= (float)m_recentDelays.size();
+        }
+
         ImGui::TextColored(ImVec4(0.0f, 0.8f, 1.0f, 1.0f), "Live Stats:");
-        ImGui::Text("Effective CPS: %.1f", effectiveCps);
+        ImGui::Text("Left CPS: %d / %.0f", leftCps, m_cpsMax);
+        ImGui::Text("Right CPS: %d / %.0f", rightCps, m_cpsMax);
         ImGui::Text("Total clicks: %d", m_clickCount);
-        ImGui::Text("Base delay: %.1f-%.1f ms", m_baseMinDelay * 2.f, m_baseMaxDelay * 2.f);
-        ImGui::Text("Edited delay: %.1f-%.1f ms", m_editedMinDelay * 2.f, m_editedMaxDelay * 2.f);
-        ImGui::Text("Inconsistency: %.1f ms", m_inconsistencyDelay);
+        if (avgInterval > 0.0f)
+            ImGui::Text("Avg interval: %.1f ms", avgInterval);
+        ImGui::Text("Next left delay: %d ms", m_nextLeftDelayMs);
         
         auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
             std::chrono::steady_clock::now() - m_sessionStart).count();
@@ -804,8 +834,6 @@ nlohmann::json AutoClicker::SaveSettings() const {
         {"simulateExhaust", m_simulateExhaust},
         {"onlyWhileHolding", m_onlyWhileHolding},
         {"breakBlocks", m_breakBlocks},
-        {"blockHit", m_blockHit},
-        {"blockHitMs", m_blockHitMs},
         {"weaponsOnly", m_weaponsOnly},
         {"stopWhileEating", m_stopWhileEating}
     };
@@ -821,8 +849,6 @@ void AutoClicker::LoadSettings(const nlohmann::json& settings) {
     m_simulateExhaust = settings.value("simulateExhaust", m_simulateExhaust);
     m_onlyWhileHolding = settings.value("onlyWhileHolding", m_onlyWhileHolding);
     m_breakBlocks = settings.value("breakBlocks", m_breakBlocks);
-    m_blockHit = settings.value("blockHit", m_blockHit);
-    m_blockHitMs = settings.value("blockHitMs", m_blockHitMs);
     m_weaponsOnly = settings.value("weaponsOnly", m_weaponsOnly);
     m_stopWhileEating = settings.value("stopWhileEating", m_stopWhileEating);
     if (m_cpsMin < 1.0f) m_cpsMin = 1.0f;
@@ -830,8 +856,6 @@ void AutoClicker::LoadSettings(const nlohmann::json& settings) {
     if (m_cpsMin > 20.0f) m_cpsMin = 20.0f;
     if (m_cpsMax > 20.0f) m_cpsMax = 20.0f;
     if (m_cpsMin > m_cpsMax) m_cpsMax = m_cpsMin;
-    if (m_blockHitMs < 20) m_blockHitMs = 20;
-    if (m_blockHitMs > 150) m_blockHitMs = 150;
     m_clickPattern = std::clamp(m_clickPattern, 0, 1);
     UpdateDelaysFromCps();
 }

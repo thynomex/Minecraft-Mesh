@@ -137,6 +137,7 @@
     <ClCompile Include="src\core\modulehandler\modules\movement\bridgeassist\bridgeassist.cpp" />
     <ClCompile Include="src\core\modulehandler\modules\combat\velocity\velocity.cpp" />
     <ClCompile Include="src\core\modulehandler\modules\combat\autoclicker\autoclicker.cpp" />
+    <ClCompile Include="src\core\modulehandler\modules\combat\blockhit\blockhit.cpp" />
     <ClCompile Include="src\core\modulehandler\modules\combat\aimassist\aimassist.cpp" />
     <ClCompile Include="src\core\modulehandler\modules\combat\sprintreset\sprintreset.cpp" />
     <ClCompile Include="src\core\modulehandler\modules\combat\hitselect\hitselect.cpp" />
@@ -221,6 +222,7 @@
     <ClInclude Include="src\core\modulehandler\modules\movement\sprint\sprint.h" />
     <ClInclude Include="src\core\modulehandler\modules\combat\velocity\velocity.h" />
     <ClInclude Include="src\core\modulehandler\modules\combat\aimassist\aimassist.h" />
+    <ClInclude Include="src\core\modulehandler\modules\combat\blockhit\blockhit.h" />
     <ClInclude Include="src\core\modulehandler\modules\combat\sprintreset\sprintreset.h" />
     <ClInclude Include="src\core\modulehandler\modules\combat\hitselect\hitselect.h" />
     <ClInclude Include="src\core\modulehandler\modules\utility\friends\friends.h" />

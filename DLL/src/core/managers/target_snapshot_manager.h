@@ -16,12 +16,16 @@ struct TargetQuery {
 struct TargetCandidate {
     std::string name;
     std::string normalizedName;
+    int entityId = 0;
     double x = 0.0;
     double y = 0.0;
     double z = 0.0;
     double eyeY = 0.0;
     double distanceSq = 0.0;
+    float width = 0.6f;
+    float height = 1.8f;
     float health = 20.0f;
+    float maxHealth = 20.0f;
     float yawDelta = 0.0f;
     float pitchDelta = 0.0f;
     float angleScore = 0.0f;
@@ -36,5 +40,6 @@ class TargetSnapshotManager {
 public:
     static void BuildForTick(const TargetQuery& query);
     static bool FindBest(const TargetQuery& query, TargetCandidate& out);
+    static const std::vector<TargetCandidate>& Candidates();
     static jobject ResolveEntity(const TargetCandidate& candidate);
 };
