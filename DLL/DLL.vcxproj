@@ -64,7 +64,7 @@
     <Link>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>opengl32.lib;C:\Program Files\Eclipse Adoptium\jdk-8.0.482.8-hotspot\lib\jvm.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>opengl32.lib;bcrypt.lib;crypt32.lib;winhttp.lib;ws2_32.lib;C:\Program Files\Eclipse Adoptium\jdk-8.0.482.8-hotspot\lib\jvm.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
@@ -87,7 +87,7 @@
       <OptimizeReferences>true</OptimizeReferences>
       <LinkTimeCodeGeneration>UseLinkTimeCodeGeneration</LinkTimeCodeGeneration>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>opengl32.lib;gdiplus.lib;crypt32.lib;C:\Program Files\Eclipse Adoptium\jdk-8.0.482.8-hotspot\lib\jvm.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>opengl32.lib;gdiplus.lib;bcrypt.lib;crypt32.lib;winhttp.lib;ws2_32.lib;C:\Program Files\Eclipse Adoptium\jdk-8.0.482.8-hotspot\lib\jvm.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
@@ -117,6 +117,7 @@
     <ClCompile Include="src\core\managers\silent_attack_manager.cpp" />
     <ClCompile Include="src\core\managers\silent_rotation_manager.cpp" />
     <ClCompile Include="src\core\managers\storage_snapshot_manager.cpp" />
+    <ClCompile Include="src\core\managers\alt_manager.cpp" />
     <!-- Rendering -->
     <ClCompile Include="src\core\rendering\uirendering.cpp" />
     <ClCompile Include="src\core\rendering\render_performance.cpp" />
@@ -148,6 +149,7 @@
     <ClCompile Include="src\core\modulehandler\modules\utility\teams\teams.cpp" />
     <ClCompile Include="src\core\modulehandler\modules\utility\autotool\autotool.cpp" />
     <ClCompile Include="src\core\modulehandler\modules\utility\antibot\antibot.cpp" />
+    <ClCompile Include="src\core\modulehandler\modules\utility\altmanager\altmanager.cpp" />
     <ClCompile Include="src\core\modulehandler\modules\visuals\gui\gui.cpp" />
     <ClCompile Include="src\core\modulehandler\modules\visuals\hud\hud.cpp" />
     <ClCompile Include="src\core\modulehandler\modules\visuals\esp\esp.cpp" />
@@ -182,6 +184,7 @@
     <ClInclude Include="src\core\core.h" />
     <ClInclude Include="src\core\java\java.h" />
     <ClInclude Include="src\core\java\javahook.h" />
+    <ClInclude Include="src\core\java\jni_scope.h" />
     <ClInclude Include="src\core\utilities\logger.h" />
     <ClInclude Include="src\core\utilities\crash_diagnostics.h" />
     <ClInclude Include="src\core\utilities\keys.h" />
@@ -222,6 +225,7 @@
     <ClInclude Include="src\core\managers\target_manager.h" />
     <ClInclude Include="src\core\managers\target_snapshot_manager.h" />
     <ClInclude Include="src\core\managers\antibot_manager.h" />
+    <ClInclude Include="src\core\managers\alt_manager.h" />
     <ClInclude Include="src\core\managers\player_render_cache_manager.h" />
     <ClInclude Include="src\core\managers\silent_attack_manager.h" />
     <ClInclude Include="src\core\managers\silent_rotation_manager.h" />
@@ -235,6 +239,7 @@
     <ClInclude Include="src\core\modulehandler\modules\utility\teams\teams.h" />
     <ClInclude Include="src\core\modulehandler\modules\utility\autotool\autotool.h" />
     <ClInclude Include="src\core\modulehandler\modules\utility\antibot\antibot.h" />
+    <ClInclude Include="src\core\modulehandler\modules\utility\altmanager\altmanager.h" />
     <ClInclude Include="src\core\modulehandler\modules\visuals\gui\gui.h" />
     <ClInclude Include="src\core\modulehandler\modules\visuals\hud\hud.h" />
     <ClInclude Include="src\core\modulehandler\modules\visuals\esp\esp.h" />

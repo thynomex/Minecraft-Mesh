@@ -13,6 +13,7 @@
 #include "modules/utility/teams/teams.h"
 #include "modules/utility/autotool/autotool.h"
 #include "modules/utility/antibot/antibot.h"
+#include "modules/utility/altmanager/altmanager.h"
 #include "modules/visuals/hud/hud.h"
 #include "modules/visuals/esp/esp.h"
 #include "modules/visuals/radar/radar.h"
@@ -58,4 +59,5 @@ void RegisterModules() {
     ModuleManager::RegisterModule(std::make_shared<TeamsModule>());
     ModuleManager::RegisterModule(std::make_shared<AutoTool>());
     ModuleManager::RegisterModule(std::make_shared<AntiBot>());
+    ModuleManager::RegisterModule(std::make_shared<AltManagerModule>());
 }

@@ -1,6 +1,7 @@
 #include "sdk.h"
 #include "strayCache.h"
 #include "../java/java.h"
+#include "../java/jni_scope.h"
 #include "../utilities/logger.h"
 #include <vector>
 #include <string>
@@ -34,106 +35,147 @@ struct FieldInfo {
 
 static std::vector<FieldInfo> GetAllFields(JNIEnv* env, jclass clazz) {
     std::vector<FieldInfo> result;
-    
-    jclass classClass = env->FindClass("java/lang/Class");
-    jmethodID getDeclaredFields = env->GetMethodID(classClass, "getDeclaredFields", "()[Ljava/lang/reflect/Field;");
-    jclass fieldClass = env->FindClass("java/lang/reflect/Field");
-    jmethodID fName = env->GetMethodID(fieldClass, "getName", "()Ljava/lang/String;");
-    jmethodID fType = env->GetMethodID(fieldClass, "getType", "()Ljava/lang/Class;");
-    jmethodID fMods = env->GetMethodID(fieldClass, "getModifiers", "()I");
-    jclass modClass = env->FindClass("java/lang/reflect/Modifier");
-    jmethodID isStaticMod = env->GetStaticMethodID(modClass, "isStatic", "(I)Z");
-    jmethodID classGetName = env->GetMethodID(classClass, "getName", "()Ljava/lang/String;");
-    
-    jobjectArray fields = (jobjectArray)env->CallObjectMethod(clazz, getDeclaredFields);
-    if (!fields) { env->DeleteLocalRef(classClass); return result; }
-    
+    if (!env || !clazz)
+        return result;
+
+    JniScope scope(env, 64);
+    if (!scope.ok())
+        return result;
+
+    jclass classClass = JNI_OR_NULL(env, env->FindClass("java/lang/Class"));
+    jclass fieldClass = JNI_OR_NULL(env, env->FindClass("java/lang/reflect/Field"));
+    jclass modClass   = JNI_OR_NULL(env, env->FindClass("java/lang/reflect/Modifier"));
+    if (!classClass || !fieldClass || !modClass)
+        return result;
+
+    jmethodID getDeclaredFields = JNI_OR_NULL(env, env->GetMethodID(classClass, "getDeclaredFields", "()[Ljava/lang/reflect/Field;"));
+    jmethodID classGetName      = JNI_OR_NULL(env, env->GetMethodID(classClass, "getName", "()Ljava/lang/String;"));
+    jmethodID fName             = JNI_OR_NULL(env, env->GetMethodID(fieldClass, "getName", "()Ljava/lang/String;"));
+    jmethodID fType             = JNI_OR_NULL(env, env->GetMethodID(fieldClass, "getType", "()Ljava/lang/Class;"));
+    jmethodID fMods             = JNI_OR_NULL(env, env->GetMethodID(fieldClass, "getModifiers", "()I"));
+    jmethodID isStaticMod       = JNI_OR_NULL(env, env->GetStaticMethodID(modClass, "isStatic", "(I)Z"));
+    if (!getDeclaredFields || !classGetName || !fName || !fType || !fMods || !isStaticMod)
+        return result;
+
+    jobjectArray fields = (jobjectArray)JNI_OR_NULL(env, env->CallObjectMethod(clazz, getDeclaredFields));
+    if (!fields)
+        return result;
+
     jint count = env->GetArrayLength(fields);
     for (jint i = 0; i < count; i++) {
-        jobject field = env->GetObjectArrayElement(fields, i);
+        // Per-iteration frame keeps the local-ref table bounded even on huge classes.
+        JniScope iter(env, 16);
+        if (!iter.ok()) break;
+
+        jobject field = JNI_OR_NULL(env, env->GetObjectArrayElement(fields, i));
         if (!field) continue;
-        
+
         FieldInfo fi;
-        jstring nameStr = (jstring)env->CallObjectMethod(field, fName);
-        const char* nc = env->GetStringUTFChars(nameStr, nullptr);
-        fi.name = nc;
-        env->ReleaseStringUTFChars(nameStr, nc);
-        env->DeleteLocalRef(nameStr);
-        
-        jclass ft = (jclass)env->CallObjectMethod(field, fType);
-        jstring tnStr = (jstring)env->CallObjectMethod(ft, classGetName);
-        const char* tnc = env->GetStringUTFChars(tnStr, nullptr);
-        fi.typeName = tnc;
-        env->ReleaseStringUTFChars(tnStr, tnc);
-        env->DeleteLocalRef(tnStr);
-        env->DeleteLocalRef(ft);
-        
+
+        jstring nameStr = (jstring)JNI_OR_NULL(env, env->CallObjectMethod(field, fName));
+        if (nameStr) {
+            const char* nc = env->GetStringUTFChars(nameStr, nullptr);
+            if (nc) {
+                fi.name = nc;
+                env->ReleaseStringUTFChars(nameStr, nc);
+            }
+        }
+
+        jclass ft = (jclass)JNI_OR_NULL(env, env->CallObjectMethod(field, fType));
+        if (ft) {
+            jstring tnStr = (jstring)JNI_OR_NULL(env, env->CallObjectMethod(ft, classGetName));
+            if (tnStr) {
+                const char* tnc = env->GetStringUTFChars(tnStr, nullptr);
+                if (tnc) {
+                    fi.typeName = tnc;
+                    env->ReleaseStringUTFChars(tnStr, tnc);
+                }
+            }
+        }
+
+        if (fi.name.empty() || fi.typeName.empty())
+            continue;
+
         jint mods = env->CallIntMethod(field, fMods);
-        fi.isStatic = env->CallStaticBooleanMethod(modClass, isStaticMod, mods);
-        
-        result.push_back(fi);
-        env->DeleteLocalRef(field);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            continue;
+        }
+        fi.isStatic = env->CallStaticBooleanMethod(modClass, isStaticMod, mods) == JNI_TRUE;
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            continue;
+        }
+
+        result.push_back(std::move(fi));
     }
-    
-    env->DeleteLocalRef(fields);
-    env->DeleteLocalRef(fieldClass);
-    env->DeleteLocalRef(modClass);
-    env->DeleteLocalRef(classClass);
+
     return result;
 }
 
 static jobject GetFieldValueByName(JNIEnv* env, jclass clazz, const std::string& fieldName, bool isStatic) {
-    jclass classClass = env->FindClass("java/lang/Class");
-    jmethodID getDeclaredField = env->GetMethodID(classClass, "getDeclaredField", "(Ljava/lang/String;)Ljava/lang/reflect/Field;");
-    jclass fieldClass = env->FindClass("java/lang/reflect/Field");
-    jmethodID setAccessible = env->GetMethodID(fieldClass, "setAccessible", "(Z)V");
-    jmethodID getField = env->GetMethodID(fieldClass, "get", "(Ljava/lang/Object;)Ljava/lang/Object;");
-    
-    jstring jname = env->NewStringUTF(fieldName.c_str());
-    jobject field = env->CallObjectMethod(clazz, getDeclaredField, jname);
-    env->DeleteLocalRef(jname);
-    
-    if (!field || env->ExceptionCheck()) {
-        env->ExceptionClear();
-        env->DeleteLocalRef(fieldClass);
-        env->DeleteLocalRef(classClass);
+    if (!env || !clazz)
         return nullptr;
-    }
-    
-    env->CallVoidMethod(field, setAccessible, JNI_TRUE);
-    jobject value = env->CallObjectMethod(field, getField, isStatic ? nullptr : nullptr);
-    
-    env->DeleteLocalRef(field);
-    env->DeleteLocalRef(fieldClass);
-    env->DeleteLocalRef(classClass);
-    return value;
+
+    JniScope scope(env, 16);
+    if (!scope.ok())
+        return nullptr;
+
+    jclass classClass = JNI_OR_NULL(env, env->FindClass("java/lang/Class"));
+    jclass fieldClass = JNI_OR_NULL(env, env->FindClass("java/lang/reflect/Field"));
+    if (!classClass || !fieldClass)
+        return nullptr;
+
+    jmethodID getDeclaredField = JNI_OR_NULL(env, env->GetMethodID(classClass, "getDeclaredField", "(Ljava/lang/String;)Ljava/lang/reflect/Field;"));
+    jmethodID setAccessible    = JNI_OR_NULL(env, env->GetMethodID(fieldClass, "setAccessible", "(Z)V"));
+    jmethodID getField         = JNI_OR_NULL(env, env->GetMethodID(fieldClass, "get", "(Ljava/lang/Object;)Ljava/lang/Object;"));
+    if (!getDeclaredField || !setAccessible || !getField)
+        return nullptr;
+
+    jstring jname = env->NewStringUTF(fieldName.c_str());
+    jobject field = JNI_OR_NULL(env, env->CallObjectMethod(clazz, getDeclaredField, jname));
+    if (!field)
+        return nullptr;
+
+    JNI_CHECKED(env, env->CallVoidMethod(field, setAccessible, JNI_TRUE));
+    // Static fields are looked up with null receiver — this overload is only ever
+    // called with isStatic=true today; instance reads should use GetInstanceFieldValueByName.
+    (void)isStatic;
+    jobject value = JNI_OR_NULL(env, env->CallObjectMethod(field, getField, (jobject)nullptr));
+
+    // PopLocalFrame in JniScope will release every intermediate ref, including
+    // `value`'s frame entry. Re-publish it to the caller's frame.
+    return value ? scope.env()->NewLocalRef(value) : nullptr;
 }
 
 static jobject GetInstanceFieldValueByName(JNIEnv* env, jclass clazz, jobject instance, const std::string& fieldName) {
-    jclass classClass = env->FindClass("java/lang/Class");
-    jmethodID getDeclaredField = env->GetMethodID(classClass, "getDeclaredField", "(Ljava/lang/String;)Ljava/lang/reflect/Field;");
-    jclass fieldClass = env->FindClass("java/lang/reflect/Field");
-    jmethodID setAccessible = env->GetMethodID(fieldClass, "setAccessible", "(Z)V");
-    jmethodID getField = env->GetMethodID(fieldClass, "get", "(Ljava/lang/Object;)Ljava/lang/Object;");
-    
-    jstring jname = env->NewStringUTF(fieldName.c_str());
-    jobject field = env->CallObjectMethod(clazz, getDeclaredField, jname);
-    env->DeleteLocalRef(jname);
-    
-    if (!field || env->ExceptionCheck()) {
-        env->ExceptionClear();
-        env->DeleteLocalRef(fieldClass);
-        env->DeleteLocalRef(classClass);
+    if (!env || !clazz)
         return nullptr;
-    }
-    
-    env->CallVoidMethod(field, setAccessible, JNI_TRUE);
-    jobject value = env->CallObjectMethod(field, getField, instance);
-    
-    env->DeleteLocalRef(field);
-    env->DeleteLocalRef(fieldClass);
-    env->DeleteLocalRef(classClass);
-    return value;
+
+    JniScope scope(env, 16);
+    if (!scope.ok())
+        return nullptr;
+
+    jclass classClass = JNI_OR_NULL(env, env->FindClass("java/lang/Class"));
+    jclass fieldClass = JNI_OR_NULL(env, env->FindClass("java/lang/reflect/Field"));
+    if (!classClass || !fieldClass)
+        return nullptr;
+
+    jmethodID getDeclaredField = JNI_OR_NULL(env, env->GetMethodID(classClass, "getDeclaredField", "(Ljava/lang/String;)Ljava/lang/reflect/Field;"));
+    jmethodID setAccessible    = JNI_OR_NULL(env, env->GetMethodID(fieldClass, "setAccessible", "(Z)V"));
+    jmethodID getField         = JNI_OR_NULL(env, env->GetMethodID(fieldClass, "get", "(Ljava/lang/Object;)Ljava/lang/Object;"));
+    if (!getDeclaredField || !setAccessible || !getField)
+        return nullptr;
+
+    jstring jname = env->NewStringUTF(fieldName.c_str());
+    jobject field = JNI_OR_NULL(env, env->CallObjectMethod(clazz, getDeclaredField, jname));
+    if (!field)
+        return nullptr;
+
+    JNI_CHECKED(env, env->CallVoidMethod(field, setAccessible, JNI_TRUE));
+    jobject value = JNI_OR_NULL(env, env->CallObjectMethod(field, getField, instance));
+
+    return value ? env->NewLocalRef(value) : nullptr;
 }
 
 // ─── Discover all Minecraft class fields by type ────────────────────────────
@@ -544,7 +586,9 @@ bool SDK::Init() {
 
 void SDK::Shutdown() {
     JNIEnv* env = Java::GetEnv();
-    if (env) {
-        StrayCache::Cleanup(env);
-    }
+    if (!env) return;
+    // Defensive frame so cleanup work cannot leak refs or leave a pending
+    // exception that would poison whatever runs after us.
+    JniScope scope(env, 16);
+    StrayCache::Cleanup(env);
 }
