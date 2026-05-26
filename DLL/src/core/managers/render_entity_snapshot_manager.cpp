@@ -388,11 +388,11 @@ void FillCommon(jobject entity, EntitySnapshot& snap, const RenderSnapshotOption
     bool needsLast = (snap.kind == SnapshotEntityKind::Item && options.itemLastPosition) ||
         (snap.kind != SnapshotEntityKind::Player && snap.kind != SnapshotEntityKind::Item && options.projectiles) ||
         (snap.kind == SnapshotEntityKind::Player &&
-            (options.playerLastPosition || options.playerHealth || options.playerSkeleton || options.playerNames || options.playerFriendTarget || options.playerTeams));
+            (options.playerLastPosition || options.playerHealth || options.playerHurtTime || options.playerSkeleton || options.playerNames || options.playerFriendTarget || options.playerTeams));
     bool needsBounds = (snap.kind == SnapshotEntityKind::Item && options.itemBounds) ||
         (snap.kind != SnapshotEntityKind::Player && snap.kind != SnapshotEntityKind::Item && options.projectiles) ||
         (snap.kind == SnapshotEntityKind::Player &&
-            (options.playerBounds || options.playerHealth || options.playerSkeleton || options.playerNames || options.playerFriendTarget || options.playerTeams));
+            (options.playerBounds || options.playerHealth || options.playerHurtTime || options.playerSkeleton || options.playerNames || options.playerFriendTarget || options.playerTeams));
 
     if (needsLast) {
         snap.lastX = Entity::GetLastTickPosX(entity);
@@ -518,6 +518,9 @@ void RenderEntitySnapshotManager::Build(const RenderFrameContext& context) {
             if (g_options.playerHealth) {
                 snap.health = EntityLivingBase::GetHealth(entity);
                 snap.maxHealth = EntityLivingBase::GetMaxHealth(entity);
+            }
+            if (g_options.playerHurtTime) {
+                snap.hurtTime = EntityLivingBase::GetHurtTime(entity);
             }
             if (g_options.playerSkeleton) {
                 snap.bodyYaw = EntityLivingBase::GetRenderYawOffset(entity);

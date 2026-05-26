@@ -2,6 +2,7 @@
 #include "../modulehandler/modulehandler.h"
 #include "../managers/friends_manager.h"
 #include "../managers/teams_manager.h"
+#include "../rendering/menu/menu.h"
 #include "../sdk/net/minecraft/client/Minecraft.h"
 #include "logger.h"
 #include "json.hpp"
@@ -79,6 +80,7 @@ bool Config::SaveClient() {
         json root;
         root["version"] = 2;
         root["performanceDebug"] = g_performanceDebug;
+        root["guiPlacement"] = GetMeshMenu().SavePlacement();
         root["keybinds"] = json::array();
         root["friends"] = FriendsManager::Friends();
         root["teams"]["matchScoreboard"] = TeamsManager::MatchScoreboard();
@@ -95,6 +97,8 @@ bool Config::SaveClient() {
                 {"name", module->GetName()},
                 {"keybind", module->GetKeybind()}
             });
+            if (module->GetName() == "GUI")
+                root["guiSettings"] = module->SaveSettings();
         }
 
         std::ofstream file(GetClientPath(), std::ios::trunc);
@@ -122,6 +126,8 @@ bool Config::LoadClient() {
         json root;
         file >> root;
         g_performanceDebug = root.value("performanceDebug", g_performanceDebug);
+        if (root.contains("guiPlacement"))
+            GetMeshMenu().LoadPlacement(root["guiPlacement"]);
         if (root.contains("friends") && root["friends"].is_array()) {
             std::vector<std::string> values;
             for (const auto& item : root["friends"])
@@ -152,6 +158,15 @@ bool Config::LoadClient() {
                 if (module->GetName() != name) continue;
                 module->SetKeybind(entry.value("keybind", 0));
                 break;
+            }
+        }
+
+        if (root.contains("guiSettings") && root["guiSettings"].is_object()) {
+            for (auto& module : modules) {
+                if (module->GetName() == "GUI") {
+                    module->LoadSettings(root["guiSettings"]);
+                    break;
+                }
             }
         }
 

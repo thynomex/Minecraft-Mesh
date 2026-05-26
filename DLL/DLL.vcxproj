@@ -87,7 +87,7 @@
       <OptimizeReferences>true</OptimizeReferences>
       <LinkTimeCodeGeneration>UseLinkTimeCodeGeneration</LinkTimeCodeGeneration>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>opengl32.lib;C:\Program Files\Eclipse Adoptium\jdk-8.0.482.8-hotspot\lib\jvm.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>opengl32.lib;gdiplus.lib;crypt32.lib;C:\Program Files\Eclipse Adoptium\jdk-8.0.482.8-hotspot\lib\jvm.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
@@ -114,6 +114,8 @@
     <ClCompile Include="src\core\managers\render_entity_snapshot_manager.cpp" />
     <ClCompile Include="src\core\managers\player_render_cache_manager.cpp" />
     <ClCompile Include="src\core\managers\target_snapshot_manager.cpp" />
+    <ClCompile Include="src\core\managers\silent_attack_manager.cpp" />
+    <ClCompile Include="src\core\managers\silent_rotation_manager.cpp" />
     <ClCompile Include="src\core\managers\storage_snapshot_manager.cpp" />
     <!-- Rendering -->
     <ClCompile Include="src\core\rendering\uirendering.cpp" />
@@ -125,13 +127,13 @@
     <ClCompile Include="src\core\utilities\render\render.cpp" />
     <ClCompile Include="src\core\utilities\math\math.cpp" />
     <ClCompile Include="src\core\utilities\logger.cpp" />
+    <ClCompile Include="src\core\utilities\crash_diagnostics.cpp" />
     <ClCompile Include="src\core\utilities\keys.cpp" />
     <ClCompile Include="src\core\utilities\config.cpp" />
     <!-- Module System -->
     <ClCompile Include="src\core\modulehandler\modulehandler.cpp" />
     <ClCompile Include="src\core\modulehandler\register_modules.cpp" />
     <!-- Modules -->
-    <ClCompile Include="src\core\modulehandler\modules\movement\sprint\sprint.cpp" />
     <ClCompile Include="src\core\modulehandler\modules\movement\fastplace\fastplace.cpp" />
     <ClCompile Include="src\core\modulehandler\modules\movement\snaptap\snaptap.cpp" />
     <ClCompile Include="src\core\modulehandler\modules\movement\bridgeassist\bridgeassist.cpp" />
@@ -139,15 +141,15 @@
     <ClCompile Include="src\core\modulehandler\modules\combat\autoclicker\autoclicker.cpp" />
     <ClCompile Include="src\core\modulehandler\modules\combat\blockhit\blockhit.cpp" />
     <ClCompile Include="src\core\modulehandler\modules\combat\aimassist\aimassist.cpp" />
+    <ClCompile Include="src\core\modulehandler\modules\combat\silentaim\silentaim.cpp" />
     <ClCompile Include="src\core\modulehandler\modules\combat\sprintreset\sprintreset.cpp" />
     <ClCompile Include="src\core\modulehandler\modules\combat\hitselect\hitselect.cpp" />
     <ClCompile Include="src\core\modulehandler\modules\utility\friends\friends.cpp" />
     <ClCompile Include="src\core\modulehandler\modules\utility\teams\teams.cpp" />
     <ClCompile Include="src\core\modulehandler\modules\utility\autotool\autotool.cpp" />
     <ClCompile Include="src\core\modulehandler\modules\utility\antibot\antibot.cpp" />
-    <ClCompile Include="src\core\modulehandler\modules\utility\arraylist\arrayList.cpp" />
-    <ClCompile Include="src\core\modulehandler\modules\visuals\fullbright\fullbright.cpp" />
-    <ClCompile Include="src\core\modulehandler\modules\visuals\watermark\watermark.cpp" />
+    <ClCompile Include="src\core\modulehandler\modules\visuals\gui\gui.cpp" />
+    <ClCompile Include="src\core\modulehandler\modules\visuals\hud\hud.cpp" />
     <ClCompile Include="src\core\modulehandler\modules\visuals\esp\esp.cpp" />
     <ClCompile Include="src\core\modulehandler\modules\visuals\nametags\nametags.cpp" />
     <ClCompile Include="src\core\modulehandler\modules\visuals\radar\radar.cpp" />
@@ -181,6 +183,7 @@
     <ClInclude Include="src\core\java\java.h" />
     <ClInclude Include="src\core\java\javahook.h" />
     <ClInclude Include="src\core\utilities\logger.h" />
+    <ClInclude Include="src\core\utilities\crash_diagnostics.h" />
     <ClInclude Include="src\core\utilities\keys.h" />
     <ClInclude Include="src\core\utilities\config.h" />
     <ClInclude Include="src\core\utilities\color_controls.h" />
@@ -203,6 +206,7 @@
     <ClInclude Include="src\core\sdk\java\util\List.h" />
     <ClInclude Include="src\core\network\netty_packet_hook.h" />
     <ClInclude Include="src\core\network\netty_packet_hook_class.h" />
+    <ClInclude Include="src\core\network\mesh_movement_input_class.h" />
     <ClInclude Include="src\core\rendering\uirendering.h" />
     <ClInclude Include="src\core\rendering\render_performance.h" />
     <ClInclude Include="src\core\rendering\projection_helper.h" />
@@ -219,18 +223,22 @@
     <ClInclude Include="src\core\managers\target_snapshot_manager.h" />
     <ClInclude Include="src\core\managers\antibot_manager.h" />
     <ClInclude Include="src\core\managers\player_render_cache_manager.h" />
-    <ClInclude Include="src\core\modulehandler\modules\movement\sprint\sprint.h" />
+    <ClInclude Include="src\core\managers\silent_attack_manager.h" />
+    <ClInclude Include="src\core\managers\silent_rotation_manager.h" />
     <ClInclude Include="src\core\modulehandler\modules\combat\velocity\velocity.h" />
     <ClInclude Include="src\core\modulehandler\modules\combat\aimassist\aimassist.h" />
     <ClInclude Include="src\core\modulehandler\modules\combat\blockhit\blockhit.h" />
+    <ClInclude Include="src\core\modulehandler\modules\combat\silentaim\silentaim.h" />
     <ClInclude Include="src\core\modulehandler\modules\combat\sprintreset\sprintreset.h" />
     <ClInclude Include="src\core\modulehandler\modules\combat\hitselect\hitselect.h" />
     <ClInclude Include="src\core\modulehandler\modules\utility\friends\friends.h" />
     <ClInclude Include="src\core\modulehandler\modules\utility\teams\teams.h" />
     <ClInclude Include="src\core\modulehandler\modules\utility\autotool\autotool.h" />
     <ClInclude Include="src\core\modulehandler\modules\utility\antibot\antibot.h" />
-    <ClInclude Include="src\core\modulehandler\modules\utility\arraylist\arrayList.h" />
+    <ClInclude Include="src\core\modulehandler\modules\visuals\gui\gui.h" />
+    <ClInclude Include="src\core\modulehandler\modules\visuals\hud\hud.h" />
     <ClInclude Include="src\core\modulehandler\modules\visuals\esp\esp.h" />
+    <ClInclude Include="src\core\modulehandler\modules\visuals\esp\lama_images_base64.h" />
     <ClInclude Include="src\core\modulehandler\modules\visuals\nametags\nametags.h" />
     <ClInclude Include="src\core\modulehandler\modules\visuals\radar\radar.h" />
     <ClInclude Include="src\core\modulehandler\modules\visuals\itemesp\itemesp.h" />

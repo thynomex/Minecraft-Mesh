@@ -1,6 +1,8 @@
 #include "autoclicker.h"
 #include "../blockhit/blockhit.h"
 #include "../hitselect/hitselect.h"
+#include "../sprintreset/sprintreset.h"
+#include "../../../../managers/silent_attack_manager.h"
 #include "../../../../sdk/mapping_resolver.h"
 #include "../../../../sdk/net/minecraft/client/Minecraft.h"
 #include "../../../../utilities/item_utils.h"
@@ -407,12 +409,18 @@ bool AutoClicker::TryFireInternalClick(bool leftButton, std::chrono::steady_cloc
     if ((int)window.size() >= maxClicksPerSecond)
         return false;
 
-    if (leftButton)
-        InternalLeftClick();
-    else
+    bool firedNow = true;
+    if (leftButton) {
+        firedNow = !SilentAttackManager::RequestClick();
+        if (firedNow)
+            InternalLeftClick();
+    } else {
         InternalRightClick();
-    if (leftButton)
+    }
+    if (leftButton && firedNow)
         BlockHit::NotifyAttack(now);
+    if (leftButton && firedNow)
+        SprintReset::NotifyAttack(now);
 
     window.push_back(now);
     ++m_clickCount;
@@ -455,7 +463,8 @@ bool AutoClicker::MouseDown(bool leftButton) {
     
     // Execute internal click (Minecraft-native, zero CPU overhead)
     if (leftButton) {
-        InternalLeftClick();
+        if (!SilentAttackManager::RequestClick())
+            InternalLeftClick();
     } else {
         InternalRightClick();
     }

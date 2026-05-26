@@ -7,6 +7,12 @@
 #include "../rendering/world_render_batch.h"
 #include "../managers/render_entity_snapshot_manager.h"
 #include "../managers/player_render_cache_manager.h"
+#include "../managers/silent_attack_manager.h"
+#include "../managers/silent_rotation_manager.h"
+#include "../utilities/crash_diagnostics.h"
+#include "../utilities/logger.h"
+#include <exception>
+#include <string>
 
 std::vector<std::shared_ptr<ModuleBase>> ModuleManager::s_modules;
 
@@ -29,29 +35,58 @@ void ModuleManager::Shutdown() {
 }
 
 void ModuleManager::Update() {
+    CrashDiagnostics::ScopedPhase phase("modules:update");
     bool menuVisible = GetMeshMenu().IsVisible();
+    if (menuVisible) {
+        SilentRotationManager::Disable();
+        SilentAttackManager::ClearTarget();
+    }
     for (auto& module : s_modules) {
         // Check keybind
-        if (!menuVisible && module->GetKeybind() != 0 && Keys::IsKeyJustPressed(module->GetKeybind())) {
+        if (module->IsToggleable() && !menuVisible && module->GetKeybind() != 0 && Keys::IsKeyJustPressed(module->GetKeybind())) {
             module->Toggle();
         }
         
         // Update enabled modules
         if (!menuVisible && module->IsEnabled()) {
-            module->OnUpdate();
+            CrashDiagnostics::ScopedModule moduleScope(module->GetName().c_str());
+            try {
+                module->OnUpdate();
+            } catch (const std::exception& ex) {
+                Logger::Error((std::string("Module update exception in ") + module->GetName() + ": " + ex.what()).c_str());
+                module->SetEnabled(false);
+            } catch (...) {
+                Logger::Error((std::string("Unknown module update exception in ") + module->GetName()).c_str());
+                module->SetEnabled(false);
+            }
         }
+    }
+    if (!menuVisible) {
+        SilentRotationManager::ApplyVisualHead();
+        SilentAttackManager::Pump();
     }
 }
 
 void ModuleManager::RenderWorld() {
+    CrashDiagnostics::ScopedPhase phase("modules:world-render-legacy");
     for (auto& module : s_modules) {
         if (module->IsEnabled()) {
-            module->OnWorldRender();
+            CrashDiagnostics::ScopedModule moduleScope(module->GetName().c_str());
+            try {
+                module->OnWorldRender();
+            } catch (const std::exception& ex) {
+                Logger::Error((std::string("Module legacy world render exception in ") + module->GetName() + ": " + ex.what()).c_str());
+                module->SetEnabled(false);
+            } catch (...) {
+                Logger::Error((std::string("Unknown module legacy world render exception in ") + module->GetName()).c_str());
+                module->SetEnabled(false);
+            }
         }
     }
 }
 
 void ModuleManager::RenderWorld(const RenderFrameContext& context) {
+    CrashDiagnostics::ScopedPhase phase("modules:world-render");
     RenderEntitySnapshotManager::Build(context);
 
     PlayerRenderCacheOptions playerOptions{};
@@ -70,9 +105,18 @@ void ModuleManager::RenderWorld(const RenderFrameContext& context) {
 
     for (auto& module : s_modules) {
         if (module->IsEnabled()) {
+            CrashDiagnostics::ScopedModule moduleScope(module->GetName().c_str());
             bool perfDebug = Config::PerformanceDebug();
             double startMs = perfDebug ? RenderPerformance::NowMs() : 0.0;
-            module->OnWorldRender(context, batch);
+            try {
+                module->OnWorldRender(context, batch);
+            } catch (const std::exception& ex) {
+                Logger::Error((std::string("Module world render exception in ") + module->GetName() + ": " + ex.what()).c_str());
+                module->SetEnabled(false);
+            } catch (...) {
+                Logger::Error((std::string("Unknown module world render exception in ") + module->GetName()).c_str());
+                module->SetEnabled(false);
+            }
             if (perfDebug)
                 RenderPerformance::AddModuleRender(module->GetName().c_str(), RenderPerformance::NowMs() - startMs, true);
         }

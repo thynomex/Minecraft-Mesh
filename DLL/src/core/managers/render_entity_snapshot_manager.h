@@ -54,6 +54,7 @@ struct EntitySnapshot {
     float maxHealth = 20.0f;
 
     int ticksExisted = 0;
+    int hurtTime = 0;
     bool dead = false;
     bool invisible = false;
     bool sneaking = false;
@@ -75,6 +76,7 @@ struct RenderSnapshotOptions {
     bool playerInvisible = false;
     bool playerNames = false;
     bool playerHealth = false;
+    bool playerHurtTime = false;
     bool playerSkeleton = false;
     bool playerFriendTarget = false;
     bool playerTeams = false;

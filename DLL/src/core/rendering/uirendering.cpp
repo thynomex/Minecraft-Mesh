@@ -6,6 +6,7 @@
 #include "../modulehandler/modulehandler.h"
 #include "../utilities/logger.h"
 #include "../utilities/config.h"
+#include "../utilities/crash_diagnostics.h"
 #include "../utilities/math/math.h"
 #include "render_performance.h"
 #include "notification_manager.h"
@@ -21,6 +22,8 @@
 #include <Windows.h>
 #include <gl/GL.h>
 #include <cmath>
+#include <exception>
+#include <string>
 
 #pragma comment(lib, "opengl32.lib")
 
@@ -41,6 +44,7 @@ static bool ReadCurrentWorldMatrices(double model[16], double projection[16]) {
 }
 
 static RenderFrameContext BuildRenderFrameContext(bool useCurrentWorldMatrices = false) {
+    CrashDiagnostics::ScopedPhase phase("render:build-context");
     bool perfDebug = Config::PerformanceDebug();
     double startMs = perfDebug ? RenderPerformance::NowMs() : 0.0;
     RenderFrameContext ctx{};
@@ -179,6 +183,7 @@ static void ReinitImGui(HWND newHwnd) {
 }
 
 BOOL APIENTRY Hooked_wglSwapBuffers(HDC hdc) {
+    CrashDiagnostics::ScopedPhase phase("render:wglSwapBuffers");
     HWND currentHwnd = WindowFromDC(hdc);
     
     // Detect if the window or DC has changed (fullscreen toggle creates a new window/DC)
@@ -360,6 +365,7 @@ void UIRendering::Render() {
 }
 
 void UIRendering::Render(const RenderFrameContext& context) {
+    CrashDiagnostics::ScopedPhase phase("render:overlay");
     // Play intro animation on first inject
     Intro& intro = GetIntroAnim();
     if (!intro.IsDone()) {
@@ -373,13 +379,22 @@ void UIRendering::Render(const RenderFrameContext& context) {
     
     GetMeshMenu().Render();
     
-    // Call OnRender for all enabled modules (ArrayList, etc.)
+    // Call OnRender for all enabled overlay modules.
     auto& modules = ModuleManager::GetModules();
     bool perfDebug = Config::PerformanceDebug();
     for (auto& mod : modules) {
         if (mod->IsEnabled()) {
+            CrashDiagnostics::ScopedModule moduleScope(mod->GetName().c_str());
             double startMs = perfDebug ? RenderPerformance::NowMs() : 0.0;
-            mod->OnRender(context);
+            try {
+                mod->OnRender(context);
+            } catch (const std::exception& ex) {
+                Logger::Error((std::string("Module overlay exception in ") + mod->GetName() + ": " + ex.what()).c_str());
+                mod->SetEnabled(false);
+            } catch (...) {
+                Logger::Error((std::string("Unknown module overlay exception in ") + mod->GetName()).c_str());
+                mod->SetEnabled(false);
+            }
             if (perfDebug)
                 RenderPerformance::AddModuleRender(mod->GetName().c_str(), RenderPerformance::NowMs() - startMs, false);
         }

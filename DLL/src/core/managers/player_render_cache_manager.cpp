@@ -25,7 +25,8 @@ bool Covers(const PlayerRenderCacheOptions& have, const PlayerRenderCacheOptions
         (!need.needNametagAnchor || have.needNametagAnchor) &&
         (!need.needPointerAngles || have.needPointerAngles) &&
         (!need.needRadarCoords || have.needRadarCoords) &&
-        (!need.needHealth || have.needHealth);
+        (!need.needHealth || have.needHealth) &&
+        (!need.needHurtTime || have.needHurtTime);
 }
 }
 
@@ -72,6 +73,7 @@ void PlayerRenderCacheManager::Build(const RenderFrameContext& context, const Pl
         entry.height = entity.height <= 0.01f ? 1.8f : entity.height;
         entry.health = entity.health;
         entry.maxHealth = entity.maxHealth;
+        entry.hurtTime = entity.hurtTime;
 
         if (options.needProjectedBox)
             entry.hasProjectedBox = ProjectionHelper::ProjectEntityBounds(context, entry.renderX, entry.renderY, entry.renderZ,

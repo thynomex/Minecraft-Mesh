@@ -1,5 +1,6 @@
 #pragma once
 #include "imgui.h"
+#include "json.hpp"
 #include <map>
 #include <string>
 
@@ -7,6 +8,8 @@ class Menu {
 public:
     void Render();
     bool IsVisible() const { return m_visible; }
+    nlohmann::json SavePlacement() const;
+    void LoadPlacement(const nlohmann::json& data);
     
     // Fonts (loaded from embedded TTF data)
     ImFont* nameCheat = nullptr;
@@ -26,6 +29,10 @@ public:
     
 private:
     bool m_visible = false;
+    float m_lastGuiScale = 1.0f;
+    ImVec2 m_lastWindowSize = ImVec2(760.0f, 560.0f);
+    ImVec2 m_lastWindowPos = ImVec2(-1.0f, -1.0f);
+    bool m_loadedPlacement = false;
     int m_activeTab = 2;  // 0=Combat, 1=Movement, 2=Visuals, 3=Misc, 4=Playerlist, 5=Config
     std::string m_selectedModuleName;
     

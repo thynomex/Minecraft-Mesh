@@ -11,6 +11,7 @@ struct PlayerRenderCacheOptions {
     bool needPointerAngles = false;
     bool needRadarCoords = false;
     bool needHealth = false;
+    bool needHurtTime = false;
 };
 
 struct PlayerRenderEntry {
@@ -35,6 +36,7 @@ struct PlayerRenderEntry {
     float height = 1.8f;
     float health = 20.0f;
     float maxHealth = 20.0f;
+    int hurtTime = 0;
 
     bool hasProjectedBox = false;
     RenderProjectedBounds box;

@@ -33,14 +33,20 @@ public:
     
     // Returns true if this module has configurable settings
     virtual bool HasSettings() const { return false; }
+    virtual bool IsToggleable() const { return true; }
     
     void Toggle() {
+        if (!IsToggleable()) return;
         m_data.enabled = !m_data.enabled;
         if (m_data.enabled) OnEnable();
         else OnDisable();
     }
     
     void SetEnabled(bool enabled) {
+        if (!IsToggleable()) {
+            m_data.enabled = false;
+            return;
+        }
         if (m_data.enabled != enabled) {
             m_data.enabled = enabled;
             if (enabled) OnEnable();

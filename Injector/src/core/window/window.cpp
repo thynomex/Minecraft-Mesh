@@ -7,54 +7,47 @@
 
 bool Window::s_dragging = false;
 
-// Custom dark premium theme
 static void SetupPremiumTheme() {
     ImGuiStyle& style = ImGui::GetStyle();
     ImVec4* colors = style.Colors;
     
-    // Dark background palette
-    colors[ImGuiCol_WindowBg]           = ImVec4(0.08f, 0.08f, 0.10f, 1.00f);
-    colors[ImGuiCol_ChildBg]            = ImVec4(0.10f, 0.10f, 0.12f, 1.00f);
-    colors[ImGuiCol_PopupBg]            = ImVec4(0.12f, 0.12f, 0.15f, 0.98f);
-    colors[ImGuiCol_Border]             = ImVec4(0.20f, 0.20f, 0.25f, 0.50f);
+    colors[ImGuiCol_WindowBg]           = ImVec4(0.050f, 0.055f, 0.055f, 1.00f);
+    colors[ImGuiCol_ChildBg]            = ImVec4(0.120f, 0.120f, 0.115f, 1.00f);
+    colors[ImGuiCol_PopupBg]            = ImVec4(0.120f, 0.120f, 0.115f, 0.98f);
+    colors[ImGuiCol_Border]             = ImVec4(0.280f, 0.280f, 0.255f, 1.00f);
     colors[ImGuiCol_BorderShadow]       = ImVec4(0.00f, 0.00f, 0.00f, 0.00f);
     
-    // Text
-    colors[ImGuiCol_Text]               = ImVec4(0.95f, 0.95f, 0.97f, 1.00f);
-    colors[ImGuiCol_TextDisabled]       = ImVec4(0.50f, 0.50f, 0.55f, 1.00f);
+    colors[ImGuiCol_Text]               = ImVec4(0.86f, 0.86f, 0.82f, 1.00f);
+    colors[ImGuiCol_TextDisabled]       = ImVec4(0.48f, 0.48f, 0.45f, 1.00f);
     
-    // Headers & buttons - Mesh mint accent
-    colors[ImGuiCol_Header]             = ImVec4(0.31f, 0.68f, 0.49f, 0.28f);
-    colors[ImGuiCol_HeaderHovered]      = ImVec4(0.44f, 0.82f, 0.61f, 0.42f);
-    colors[ImGuiCol_HeaderActive]       = ImVec4(0.44f, 0.82f, 0.61f, 0.58f);
+    colors[ImGuiCol_Header]             = ImVec4(0.28f, 0.62f, 0.45f, 0.34f);
+    colors[ImGuiCol_HeaderHovered]      = ImVec4(0.40f, 0.76f, 0.55f, 0.48f);
+    colors[ImGuiCol_HeaderActive]       = ImVec4(0.72f, 0.58f, 0.28f, 0.62f);
     
-    colors[ImGuiCol_Button]             = ImVec4(0.20f, 0.46f, 0.33f, 0.80f);
-    colors[ImGuiCol_ButtonHovered]      = ImVec4(0.30f, 0.64f, 0.45f, 0.92f);
-    colors[ImGuiCol_ButtonActive]       = ImVec4(0.16f, 0.38f, 0.28f, 1.00f);
+    colors[ImGuiCol_Button]             = ImVec4(0.120f, 0.120f, 0.115f, 1.00f);
+    colors[ImGuiCol_ButtonHovered]      = ImVec4(0.180f, 0.180f, 0.170f, 1.00f);
+    colors[ImGuiCol_ButtonActive]       = ImVec4(0.090f, 0.090f, 0.085f, 1.00f);
     
-    // Frame backgrounds
-    colors[ImGuiCol_FrameBg]            = ImVec4(0.12f, 0.12f, 0.15f, 1.00f);
-    colors[ImGuiCol_FrameBgHovered]     = ImVec4(0.15f, 0.15f, 0.18f, 1.00f);
-    colors[ImGuiCol_FrameBgActive]      = ImVec4(0.18f, 0.18f, 0.22f, 1.00f);
+    colors[ImGuiCol_FrameBg]            = ImVec4(0.080f, 0.100f, 0.108f, 1.00f);
+    colors[ImGuiCol_FrameBgHovered]     = ImVec4(0.105f, 0.135f, 0.138f, 1.00f);
+    colors[ImGuiCol_FrameBgActive]      = ImVec4(0.130f, 0.165f, 0.165f, 1.00f);
     
-    // Scrollbar
-    colors[ImGuiCol_ScrollbarBg]        = ImVec4(0.08f, 0.08f, 0.10f, 1.00f);
-    colors[ImGuiCol_ScrollbarGrab]      = ImVec4(0.25f, 0.25f, 0.30f, 1.00f);
-    colors[ImGuiCol_ScrollbarGrabHovered]= ImVec4(0.30f, 0.30f, 0.35f, 1.00f);
-    colors[ImGuiCol_ScrollbarGrabActive] = ImVec4(0.35f, 0.35f, 0.40f, 1.00f);
+    colors[ImGuiCol_ScrollbarBg]        = ImVec4(0.045f, 0.055f, 0.062f, 1.00f);
+    colors[ImGuiCol_ScrollbarGrab]      = ImVec4(0.20f, 0.27f, 0.27f, 1.00f);
+    colors[ImGuiCol_ScrollbarGrabHovered]= ImVec4(0.28f, 0.37f, 0.35f, 1.00f);
+    colors[ImGuiCol_ScrollbarGrabActive] = ImVec4(0.36f, 0.47f, 0.42f, 1.00f);
     
-    // Separator
-    colors[ImGuiCol_Separator]          = ImVec4(0.20f, 0.20f, 0.25f, 0.50f);
-    colors[ImGuiCol_SeparatorHovered]   = ImVec4(0.25f, 0.25f, 0.30f, 0.78f);
-    colors[ImGuiCol_SeparatorActive]    = ImVec4(0.30f, 0.30f, 0.35f, 1.00f);
+    colors[ImGuiCol_Separator]          = ImVec4(0.16f, 0.22f, 0.21f, 0.70f);
+    colors[ImGuiCol_SeparatorHovered]   = ImVec4(0.24f, 0.32f, 0.30f, 0.90f);
+    colors[ImGuiCol_SeparatorActive]    = ImVec4(0.35f, 0.45f, 0.39f, 1.00f);
     
     // Style tweaks
-    style.WindowRounding = 8.0f;
-    style.ChildRounding = 6.0f;
-    style.FrameRounding = 5.0f;
-    style.PopupRounding = 6.0f;
-    style.ScrollbarRounding = 8.0f;
-    style.GrabRounding = 4.0f;
+    style.WindowRounding = 0.0f;
+    style.ChildRounding = 0.0f;
+    style.FrameRounding = 0.0f;
+    style.PopupRounding = 0.0f;
+    style.ScrollbarRounding = 0.0f;
+    style.GrabRounding = 0.0f;
     
     style.WindowPadding = ImVec2(12, 12);
     style.FramePadding = ImVec2(10, 6);
@@ -64,7 +57,7 @@ static void SetupPremiumTheme() {
     style.WindowBorderSize = 1.0f;
     style.ChildBorderSize = 1.0f;
     style.PopupBorderSize = 1.0f;
-    style.FrameBorderSize = 0.0f;
+    style.FrameBorderSize = 1.0f;
 }
 
 bool Window::Create() {
@@ -77,8 +70,15 @@ bool Window::Create() {
     wc.lpszClassName = L"MeshInj";
     RegisterClassExW(&wc);
     
-    m_hwnd = CreateWindowW(wc.lpszClassName, L"MeshClient Injector", 
-        WS_POPUP, 100, 100, 600, 340, nullptr, nullptr, wc.hInstance, this);
+    const int windowW = 712;
+    const int windowH = 550;
+    const int screenW = GetSystemMetrics(SM_CXSCREEN);
+    const int screenH = GetSystemMetrics(SM_CYSCREEN);
+    const int windowX = (screenW - windowW) / 2;
+    const int windowY = (screenH - windowH) / 2;
+
+    m_hwnd = CreateWindowW(wc.lpszClassName, L"MeshClient Injector",
+        WS_POPUP, windowX, windowY, windowW, windowH, nullptr, nullptr, wc.hInstance, this);
     
     if (!m_hwnd) return false;
     
@@ -152,6 +152,12 @@ void Window::RunLoop() {
         if (result == D3DERR_DEVICELOST && m_d3dDevice->TestCooperativeLevel() == D3DERR_DEVICENOTRESET) {
             ImGui_ImplDX9_InvalidateDeviceObjects();
             D3DPRESENT_PARAMETERS d3dpp = {};
+            d3dpp.Windowed = TRUE;
+            d3dpp.SwapEffect = D3DSWAPEFFECT_DISCARD;
+            d3dpp.BackBufferFormat = D3DFMT_UNKNOWN;
+            d3dpp.EnableAutoDepthStencil = TRUE;
+            d3dpp.AutoDepthStencilFormat = D3DFMT_D16;
+            d3dpp.PresentationInterval = D3DPRESENT_INTERVAL_ONE;
             m_d3dDevice->Reset(&d3dpp);
             ImGui_ImplDX9_CreateDeviceObjects();
         }
@@ -188,8 +194,8 @@ LRESULT CALLBACK Window::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 ScreenToClient(hwnd, &pt);
                 RECT rc;
                 GetClientRect(hwnd, &rc);
-                // Top 46px is the header drag area
-                if (pt.y < 46 && pt.x < rc.right - 40)
+                // Top header is the drag area.
+                if (pt.y < 46 && pt.x < rc.right - 48)
                     return HTCAPTION;
             }
             return hit;

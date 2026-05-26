@@ -24,6 +24,7 @@ public:
     bool m_showHealth = true;
     bool m_dottedHealth = false;
     bool m_showSkeleton = true;
+    bool m_showLama = false;
     float m_maxDistance = 96.0f;
     float m_boxThickness = 1.5f;
     float m_skeletonThickness = 1.7f;

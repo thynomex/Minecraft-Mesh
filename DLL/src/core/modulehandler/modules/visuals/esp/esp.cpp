@@ -1,4 +1,5 @@
 #include "esp.h"
+#include "lama_images_base64.h"
 #include "../../../../managers/antibot_manager.h"
 #include "../../../../managers/player_render_cache_manager.h"
 #include "../../../../managers/render_entity_snapshot_manager.h"
@@ -16,13 +17,19 @@
 #include "../../../../utilities/logger.h"
 #include "imgui.h"
 #include <Windows.h>
+#include <gdiplus.h>
+#include <wincrypt.h>
 #include <gl/GL.h>
 #include <vector>
 #include <algorithm>
 #include <cstdio>
 #include <cmath>
 #include <cfloat>
+#include <cstring>
 #include <string>
+
+#pragma comment(lib, "gdiplus.lib")
+#pragma comment(lib, "crypt32.lib")
 
 static int g_espFrameCounter = 0;
 static int g_espEntitiesFound = 0;
@@ -63,6 +70,7 @@ struct CachedEspOverlay {
     ProjectedBounds bounds;
     float health;
     float maxHealth;
+    int hurtTime;
 };
 
 struct RenderProjection {
@@ -107,6 +115,132 @@ static double Interpolate(double last, double current, float partial) {
     return last + (current - last) * (double)partial;
 }
 
+static std::string JoinBase64Parts(const char* const* parts, size_t count) {
+    std::string joined;
+    size_t total = 0;
+    for (size_t i = 0; i < count; ++i)
+        total += strlen(parts[i]);
+    joined.reserve(total);
+    for (size_t i = 0; i < count; ++i)
+        joined += parts[i];
+    return joined;
+}
+
+static bool DecodeBase64(const char* const* parts, size_t count, std::vector<unsigned char>& out) {
+    std::string encoded = JoinBase64Parts(parts, count);
+    DWORD decodedSize = 0;
+    if (!CryptStringToBinaryA(encoded.c_str(), 0, CRYPT_STRING_BASE64, nullptr, &decodedSize, nullptr, nullptr) || decodedSize == 0)
+        return false;
+
+    out.resize(decodedSize);
+    return CryptStringToBinaryA(encoded.c_str(), 0, CRYPT_STRING_BASE64, out.data(), &decodedSize, nullptr, nullptr) != FALSE;
+}
+
+static bool EnsureGdiPlus() {
+    static ULONG_PTR token = 0;
+    if (token)
+        return true;
+
+    Gdiplus::GdiplusStartupInput input;
+    return Gdiplus::GdiplusStartup(&token, &input, nullptr) == Gdiplus::Ok;
+}
+
+struct LamaTextureData {
+    ImTextureID texture = nullptr;
+    int width = 0;
+    int height = 0;
+    bool attempted = false;
+};
+
+static bool UploadPngTextureFromBase64(const char* const* parts, size_t count, const char* label, LamaTextureData& out) {
+    out.attempted = true;
+    if (!EnsureGdiPlus()) {
+        Logger::Error("ESP Lama: failed to initialize GDI+");
+        return false;
+    }
+
+    std::vector<unsigned char> pngBytes;
+    if (!DecodeBase64(parts, count, pngBytes)) {
+        Logger::Error((std::string("ESP Lama: failed to decode base64 for ") + label).c_str());
+        return false;
+    }
+
+    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, pngBytes.size());
+    if (!memory)
+        return false;
+    void* locked = GlobalLock(memory);
+    if (!locked) {
+        GlobalFree(memory);
+        return false;
+    }
+    memcpy(locked, pngBytes.data(), pngBytes.size());
+    GlobalUnlock(memory);
+
+    IStream* stream = nullptr;
+    if (CreateStreamOnHGlobal(memory, TRUE, &stream) != S_OK || !stream) {
+        GlobalFree(memory);
+        return false;
+    }
+
+    Gdiplus::Bitmap bitmap(stream);
+    stream->Release();
+    if (bitmap.GetLastStatus() != Gdiplus::Ok) {
+        Logger::Error((std::string("ESP Lama: failed to read embedded PNG ") + label).c_str());
+        return false;
+    }
+
+    int width = (int)bitmap.GetWidth();
+    int height = (int)bitmap.GetHeight();
+    if (width <= 0 || height <= 0)
+        return false;
+
+    Gdiplus::Rect rect(0, 0, width, height);
+    Gdiplus::BitmapData data{};
+    if (bitmap.LockBits(&rect, Gdiplus::ImageLockModeRead, PixelFormat32bppARGB, &data) != Gdiplus::Ok)
+        return false;
+
+    std::vector<unsigned char> rgba((size_t)width * (size_t)height * 4);
+    for (int y = 0; y < height; ++y) {
+        const unsigned char* src = (const unsigned char*)data.Scan0 + (size_t)y * data.Stride;
+        for (int x = 0; x < width; ++x) {
+            size_t dst = ((size_t)y * width + x) * 4;
+            size_t s = (size_t)x * 4;
+            rgba[dst + 0] = src[s + 2];
+            rgba[dst + 1] = src[s + 1];
+            rgba[dst + 2] = src[s + 0];
+            rgba[dst + 3] = src[s + 3];
+        }
+    }
+    bitmap.UnlockBits(&data);
+
+    GLuint texId = 0;
+    glGenTextures(1, &texId);
+    glBindTexture(GL_TEXTURE_2D, texId);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 0x812F);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+
+    out.texture = (ImTextureID)(intptr_t)texId;
+    out.width = width;
+    out.height = height;
+    return true;
+}
+
+static ImTextureID GetLamaTexture(bool hurt, float& aspect) {
+    static LamaTextureData normal;
+    static LamaTextureData hurtData;
+    LamaTextureData& data = hurt ? hurtData : normal;
+    if (!data.attempted) {
+        if (hurt)
+            UploadPngTextureFromBase64(LamaImages::kLamaHurtParts, LamaImages::kLamaHurtPartCount, "lamahurt.png", data);
+        else
+            UploadPngTextureFromBase64(LamaImages::kLamaParts, LamaImages::kLamaPartCount, "lama.png", data);
+    }
+    aspect = data.height > 0 ? (float)data.width / (float)data.height : 1.28f;
+    return data.texture;
+}
 static bool LooksLikeZeroPosition(double x, double y, double z) {
     return std::fabs(x) < 0.0001 && std::fabs(y) < 0.0001 && std::fabs(z) < 0.0001;
 }
@@ -312,12 +446,13 @@ void ESP::OnWorldRender(const RenderFrameContext& context, WorldRenderBatch& bat
     g_espOverlayCache.clear();
     g_espOverlayCacheTick = 0;
 
-    if (!context.valid || (!m_show3DBoxes && !m_showSkeleton && !m_showBoxes && !m_showHealth))
+    if (!context.valid || (!m_show3DBoxes && !m_showSkeleton && !m_showBoxes && !m_showHealth && !m_showLama))
         return;
 
     PlayerRenderCacheOptions cacheOptions{};
-    cacheOptions.needProjectedBox = m_showBoxes || m_showHealth;
+    cacheOptions.needProjectedBox = m_showBoxes || m_showHealth || m_showLama;
     cacheOptions.needHealth = m_showHealth;
+    cacheOptions.needHurtTime = m_showLama;
     PlayerRenderCacheManager::Build(context, cacheOptions);
     const auto& players = PlayerRenderCacheManager::Entries();
     if (players.empty())
@@ -336,11 +471,12 @@ void ESP::OnWorldRender(const RenderFrameContext& context, WorldRenderBatch& bat
         if (m_maxDistance > 0.0f && entity.distanceSq > maxDistSq)
             continue;
 
-        if ((m_showBoxes || m_showHealth) && entity.hasProjectedBox) {
+        if ((m_showBoxes || m_showHealth || m_showLama) && entity.hasProjectedBox) {
             CachedEspOverlay overlay{};
             overlay.bounds = entity.box;
             overlay.health = entity.health;
             overlay.maxHealth = entity.maxHealth;
+            overlay.hurtTime = entity.hurtTime;
             g_espOverlayCache.push_back(overlay);
         }
 
@@ -383,21 +519,23 @@ void ESP::OnWorldRender() {
 void ESP::ContributeSnapshotOptions(RenderSnapshotOptions& options) const {
     if (!IsEnabled())
         return;
-    if (!m_show3DBoxes && !m_showSkeleton && !m_showBoxes && !m_showHealth)
+    if (!m_show3DBoxes && !m_showSkeleton && !m_showBoxes && !m_showHealth && !m_showLama)
         return;
     options.players = true;
     options.playerLastPosition = true;
     options.playerBounds = true;
     options.playerDead = true;
     options.playerHealth = options.playerHealth || m_showHealth;
+    options.playerHurtTime = options.playerHurtTime || m_showLama;
     options.playerSkeleton = options.playerSkeleton || m_showSkeleton;
 }
 
 void ESP::ContributePlayerRenderCacheOptions(PlayerRenderCacheOptions& options) const {
     if (!IsEnabled())
         return;
-    options.needProjectedBox = options.needProjectedBox || m_showBoxes || m_showHealth;
+    options.needProjectedBox = options.needProjectedBox || m_showBoxes || m_showHealth || m_showLama;
     options.needHealth = options.needHealth || m_showHealth;
+    options.needHurtTime = options.needHurtTime || m_showLama;
 }
 
 
@@ -509,6 +647,28 @@ static void DrawProjectedHealthBar(const ProjectedBounds& bounds, float health, 
     }
 }
 
+static void DrawProjectedLama(const ProjectedBounds& bounds, int hurtTime) {
+    float projectedH = bounds.max.y - bounds.min.y;
+    float projectedW = bounds.max.x - bounds.min.x;
+    if (projectedH < 10.0f || projectedW < 4.0f)
+        return;
+
+    float aspect = 1.28f;
+    ImTextureID texture = GetLamaTexture(hurtTime > 0, aspect);
+    if (!texture)
+        return;
+
+    float height = ClampFloat(projectedH * 1.10f, 26.0f, 260.0f);
+    float width = height * aspect;
+    float centerX = (bounds.min.x + bounds.max.x) * 0.5f;
+    float bottom = bounds.max.y + height * 0.03f;
+    ImVec2 minPt(centerX - width * 0.5f, bottom - height);
+    ImVec2 maxPt(centerX + width * 0.5f, bottom);
+
+    ImGui::GetBackgroundDrawList()->AddImage(texture, minPt, maxPt,
+        ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, 245));
+}
+
 static void DrawProjectedSkeleton(const ProjectedBounds& bounds, int colorR, int colorG, int colorB, float thickness) {
     float w = bounds.max.x - bounds.min.x;
     float h = bounds.max.y - bounds.min.y;
@@ -563,6 +723,8 @@ void ESP::OnRender(const RenderFrameContext&) {
     DWORD now = GetTickCount();
     if (!g_espOverlayCache.empty() && now - g_espOverlayCacheTick <= 100) {
         for (const CachedEspOverlay& overlay : g_espOverlayCache) {
+            if (m_showLama)
+                DrawProjectedLama(overlay.bounds, overlay.hurtTime);
             if (m_showBoxes)
                 DrawProjected2DBox(overlay.bounds, IM_COL32(m_colorR, m_colorG, m_colorB, 180), m_boxThickness, m_cornerMode);
             if (m_showHealth)
@@ -579,6 +741,7 @@ void ESP::OnRender() {
 void ESP::DrawSettings() {
     ToggleRow("3D Boxes", &m_show3DBoxes);
     ToggleRow("2D Boxes", &m_showBoxes);
+    ToggleRow("Lama Overlay", &m_showLama);
     ToggleRow("Corner Mode", &m_cornerMode);
     ToggleRow("Skeleton", &m_showSkeleton);
     ToggleRow("Health Bar", &m_showHealth);
@@ -612,6 +775,7 @@ nlohmann::json ESP::SaveSettings() const {
         {"showHealth", m_showHealth},
         {"dottedHealth", m_dottedHealth},
         {"showSkeleton", m_showSkeleton},
+        {"showLama", m_showLama},
         {"maxDistance", m_maxDistance},
         {"boxThickness", m_boxThickness},
         {"skeletonThickness", m_skeletonThickness},
@@ -628,6 +792,7 @@ void ESP::LoadSettings(const nlohmann::json& settings) {
     m_showHealth = settings.value("showHealth", m_showHealth);
     m_dottedHealth = settings.value("dottedHealth", m_dottedHealth);
     m_showSkeleton = settings.value("showSkeleton", m_showSkeleton);
+    m_showLama = settings.value("showLama", m_showLama);
     m_maxDistance = settings.value("maxDistance", m_maxDistance);
     m_boxThickness = settings.value("boxThickness", m_boxThickness);
     m_skeletonThickness = settings.value("skeletonThickness", m_skeletonThickness);
@@ -635,3 +800,4 @@ void ESP::LoadSettings(const nlohmann::json& settings) {
     m_colorG = settings.value("colorG", m_colorG);
     m_colorB = settings.value("colorB", m_colorB);
 }
+

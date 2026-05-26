@@ -5,14 +5,18 @@
 #include "modulehandler/modulehandler.h"
 #include "utilities/logger.h"
 #include "utilities/keys.h"
+#include "utilities/crash_diagnostics.h"
 #include <Windows.h>
 #include <chrono>
 #include <thread>
 
 bool Core::s_running = false;
+static HMODULE g_module = nullptr;
 
 static DWORD WINAPI MainThread(LPVOID param) {
     Logger::Init("MeshClient");
+    CrashDiagnostics::Init(g_module);
+    CrashDiagnostics::ScopedPhase phase("core:init");
     Logger::Info("Initializing MeshClient v1.0...");
     
     // Wait for JVM
@@ -50,14 +54,17 @@ static DWORD WINAPI MainThread(LPVOID param) {
     
     // Keep the DLL alive. Module updates run from the render/client frame so
     // JNI-heavy modules do not touch Minecraft from this background thread.
+    CrashDiagnostics::SetPhase("core:idle");
     while (Core::s_running) {
+        CrashDiagnostics::Heartbeat();
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
     
     return 0;
 }
 
-void Core::Init() {
+void Core::Init(HMODULE module) {
+    g_module = module;
     // Spawn a background thread so DllMain returns immediately
     HANDLE hThread = CreateThread(nullptr, 0, MainThread, nullptr, 0, nullptr);
     if (hThread) CloseHandle(hThread);
@@ -73,6 +80,7 @@ void Core::Shutdown() {
     Java::Shutdown();
     
     Logger::Info("Goodbye!");
+    CrashDiagnostics::Shutdown();
     Logger::Shutdown();
 }
 

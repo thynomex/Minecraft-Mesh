@@ -6,7 +6,7 @@ static HMODULE g_hModule = nullptr;
 
 void Main::Init(HMODULE hModule) {
     g_hModule = hModule;
-    Core::Init(); // Spawns its own background thread
+    Core::Init(hModule); // Spawns its own background thread
 }
 
 void Main::Shutdown() {

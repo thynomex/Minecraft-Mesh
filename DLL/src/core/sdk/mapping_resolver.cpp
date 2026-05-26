@@ -1,6 +1,7 @@
 #include "mapping_resolver.h"
 #include "strayCache.h"
 #include "../utilities/logger.h"
+#include "../utilities/crash_diagnostics.h"
 #include <Windows.h>
 #include <algorithm>
 #include <unordered_map>
@@ -117,8 +118,10 @@ bool ContainsAll(const std::string& text, const char* a, const char* b) {
 }
 
 void MappingResolver::ClearJni(JNIEnv* env) {
-    if (env && env->ExceptionCheck())
+    if (env && env->ExceptionCheck()) {
+        CrashDiagnostics::RecordJniException("MappingResolver::ClearJni");
         env->ExceptionClear();
+    }
 }
 
 bool MappingResolver::DebugEnabled() {

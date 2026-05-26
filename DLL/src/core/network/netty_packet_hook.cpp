@@ -4,6 +4,7 @@
 #include "../sdk/strayCache.h"
 #include "../sdk/mapping_resolver.h"
 #include "../sdk/net/minecraft/client/Minecraft.h"
+#include "../managers/silent_rotation_manager.h"
 #include "../utilities/logger.h"
 #include <jni.h>
 #include <algorithm>
@@ -11,13 +12,12 @@
 #include <string>
 
 namespace {
-constexpr const char* kHandlerName = "mesh_packet_hook";
+constexpr const char* kHandlerName = "mesh_packet_hook_v3";
 
 jclass g_hookClass = nullptr;
 jfieldID g_enabledField = nullptr;
 jfieldID g_delayField = nullptr;
 jmethodID g_ctor = nullptr;
-bool g_classAttempted = false;
 bool g_injected = false;
 
 void ClearJni(JNIEnv* env) {
@@ -60,26 +60,26 @@ jboolean JNICALL ShouldDelay(JNIEnv* env, jclass, jobject packet) {
     return JNI_FALSE;
 }
 
+jboolean JNICALL OnPacketWrite(JNIEnv* env, jclass, jobject ctx, jobject packet) {
+    return SilentRotationManager::OnPacketWrite(env, ctx, packet) ? JNI_TRUE : JNI_FALSE;
+}
+
 bool EnsureHookClass(JNIEnv* env) {
     if (!env)
         return false;
     if (g_hookClass)
         return true;
-    if (g_classAttempted)
-        return false;
-
-    g_classAttempted = true;
 
     jobject loader = StrayCache::GetClassLoader(env);
     jclass local = env->DefineClass(
-        "mesh/NettyPacketHook",
+        "mesh/NettyPacketHookV3",
         loader,
         reinterpret_cast<const jbyte*>(kMeshNettyPacketHookClass),
         (jsize)kMeshNettyPacketHookClassSize);
 
     if (!local || env->ExceptionCheck()) {
         ClearJni(env);
-        local = StrayCache::FindClass(env, "mesh/NettyPacketHook");
+        local = StrayCache::FindClass(env, "mesh/NettyPacketHookV3");
     }
     if (!local || env->ExceptionCheck()) {
         ClearJni(env);
@@ -88,9 +88,10 @@ bool EnsureHookClass(JNIEnv* env) {
     }
 
     JNINativeMethod natives[] = {
-        { const_cast<char*>("shouldDelay"), const_cast<char*>("(Ljava/lang/Object;)Z"), reinterpret_cast<void*>(&ShouldDelay) }
+        { const_cast<char*>("shouldDelay"), const_cast<char*>("(Ljava/lang/Object;)Z"), reinterpret_cast<void*>(&ShouldDelay) },
+        { const_cast<char*>("onPacketWrite"), const_cast<char*>("(Lio/netty/channel/ChannelHandlerContext;Ljava/lang/Object;)Z"), reinterpret_cast<void*>(&OnPacketWrite) }
     };
-    if (env->RegisterNatives(local, natives, 1) != JNI_OK || env->ExceptionCheck()) {
+    if (env->RegisterNatives(local, natives, 2) != JNI_OK || env->ExceptionCheck()) {
         ClearJni(env);
         env->DeleteLocalRef(local);
         Logger::Error("NettyPacketHook: failed to register native callback");
@@ -168,8 +169,6 @@ jobject GetChannel(JNIEnv* env, jobject networkManager) {
 }
 
 bool InjectIntoPipeline(JNIEnv* env) {
-    if (g_injected)
-        return true;
     if (!EnsureHookClass(env))
         return false;
 
@@ -266,6 +265,10 @@ bool InjectIntoPipeline(JNIEnv* env) {
         Logger::Info("NettyPacketHook: injected into channel pipeline");
     return g_injected;
 }
+}
+
+bool NettyPacketHook::EnsureInstalled() {
+    return InjectIntoPipeline(Java::GetEnv());
 }
 
 bool NettyPacketHook::SetTransactionDelay(int delayMs) {

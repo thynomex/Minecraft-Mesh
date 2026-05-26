@@ -1,6 +1,7 @@
 #include "javahook.h"
 #include "imgui.h"
 #include "backends/imgui_impl_win32.h"
+#include "../managers/silent_attack_manager.h"
 #include "../rendering/menu/menu.h"
 #include "../utilities/logger.h"
 
@@ -85,6 +86,11 @@ LRESULT CALLBACK JavaHook::HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 SetCursor(LoadCursor(nullptr, IDC_ARROW));
                 return TRUE;
         }
+    }
+
+    if (msg == WM_LBUTTONDOWN && SilentAttackManager::HasTarget()) {
+        if (SilentAttackManager::RequestClick())
+            return 0;
     }
     
     return CallWindowProc(s_originalWndProc, hwnd, msg, wParam, lParam);
