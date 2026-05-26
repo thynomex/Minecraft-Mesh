@@ -19,5 +19,6 @@ public:
     Mode m_mode = Mode::DEFAULT;
     bool m_blurBackground = false;
     bool m_dimTint = false;
-    float m_scale = 1.0f;
+    float m_defaultScale = 1.0f;
+    float m_betaScale = 1.20f;
 };

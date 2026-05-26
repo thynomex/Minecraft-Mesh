@@ -32,6 +32,7 @@ private:
 
     bool m_watermarkEnabled = true;
     bool m_arrayListEnabled = true;
+    bool m_tabGuiEnabled = true;
     bool m_editorEnabled = false;
     SortMode m_sortMode = SortMode::LENGTH;
 
@@ -42,9 +43,13 @@ private:
 
     int m_draggingElement = 0;
     ImVec2 m_dragOffset = ImVec2(0.0f, 0.0f);
+    int m_tabCategory = 0;
+    int m_tabModule = 0;
+    bool m_tabExpanded = false;
 
     HudRect DrawWatermark(ImDrawList* draw, bool preview);
     HudRect DrawArrayList(ImDrawList* draw, const std::vector<ModuleEntry>& entries, bool preview);
+    void DrawBetaTabGui(ImDrawList* draw);
     std::vector<ModuleEntry> CollectArrayListEntries() const;
     void DrawEditor(ImDrawList* draw, const HudRect& watermarkRect, const HudRect& arrayRect);
     void DrawEditorBox(ImDrawList* draw, const HudRect& rect, const char* label, bool active) const;

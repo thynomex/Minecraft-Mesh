@@ -16,11 +16,13 @@
 #include "regular.h"
 #include "Icons.h"
 #include "MeshLogo.h"
+#include "big_noodle_titling_font.h"
 #include <gl/GL.h>
 #include <Windows.h>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <cctype>
 #include <string>
 #include <vector>
 
@@ -35,6 +37,7 @@ static float S(float value) {
 }
 
 struct GuiRuntimeSettings {
+    GuiModule::Mode mode = GuiModule::Mode::DEFAULT;
     bool blurBackground = false;
     bool dimTint = false;
     float scale = 1.0f;
@@ -48,9 +51,12 @@ static GuiRuntimeSettings GetGuiRuntimeSettings() {
         GuiModule* gui = dynamic_cast<GuiModule*>(module.get());
         if (!gui)
             break;
+        result.mode = gui->m_mode;
         result.blurBackground = gui->m_blurBackground;
         result.dimTint = gui->m_dimTint;
-        result.scale = std::clamp(gui->m_scale, 0.85f, 1.15f);
+        result.scale = gui->m_mode == GuiModule::Mode::BETA
+            ? std::clamp(gui->m_betaScale, 0.90f, 1.75f)
+            : std::clamp(gui->m_defaultScale, 0.85f, 1.25f);
         break;
     }
     return result;
@@ -59,10 +65,10 @@ static GuiRuntimeSettings GetGuiRuntimeSettings() {
 static void DrawDimTintOverlay() {
     ImGuiIO& io = ImGui::GetIO();
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
-    dl->AddRectFilled(ImVec2(0.0f, 0.0f), io.DisplaySize, Col(3, 6, 7, 118));
+    dl->AddRectFilled(ImVec2(0.0f, 0.0f), io.DisplaySize, Col(1, 3, 3, 92));
     dl->AddRectFilledMultiColor(ImVec2(0.0f, 0.0f), io.DisplaySize,
-        Col(155, 231, 183, 16), Col(155, 231, 183, 3),
-        Col(0, 0, 0, 42), Col(0, 0, 0, 58));
+        Col(20, 88, 45, 20), Col(7, 12, 10, 8),
+        Col(0, 0, 0, 36), Col(0, 0, 0, 48));
 }
 
 static void RenderFramebufferBlur() {
@@ -137,8 +143,8 @@ static void RenderFramebufferBlur() {
     if (!state.fbo)
         pglGenFramebuffers(1, &state.fbo);
 
-    int blurW = (std::max)(1, w / 4);
-    int blurH = (std::max)(1, h / 4);
+    int blurW = (std::max)(1, w / 5);
+    int blurH = (std::max)(1, h / 5);
     if (state.sceneW != w || state.sceneH != h || state.blurW != blurW || state.blurH != blurH) {
         state.sceneW = w;
         state.sceneH = h;
@@ -197,18 +203,20 @@ static void RenderFramebufferBlur() {
         }
         glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
         glClear(GL_COLOR_BUFFER_BIT);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         begin2D(tw, th);
         glBindTexture(GL_TEXTURE_2D, source);
-        glColor4f(1.0f, 1.0f, 1.0f, horizontal ? 0.18f : 0.20f);
-        const float offsets[] = { -3.5f, -2.0f, -0.75f, 0.0f, 0.75f, 2.0f, 3.5f };
-        const float weights[] = { 0.06f, 0.11f, 0.18f, 0.30f, 0.18f, 0.11f, 0.06f };
-        for (int i = 0; i < 7; ++i) {
+        const float offsets[] = { -7.5f, -5.0f, -3.0f, -1.4f, 0.0f, 1.4f, 3.0f, 5.0f, 7.5f };
+        const float weights[] = { 0.025f, 0.055f, 0.095f, 0.155f, 0.340f, 0.155f, 0.095f, 0.055f, 0.025f };
+        for (int i = 0; i < 9; ++i) {
             glColor4f(1.0f, 1.0f, 1.0f, weights[i]);
             float ox = horizontal ? offsets[i] : 0.0f;
             float oy = horizontal ? 0.0f : offsets[i];
             drawTexturedQuad((float)tw, (float)th, ox, oy);
         }
         end2D();
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         pglBindFramebuffer(GL_FRAMEBUFFER_MESH, 0);
         return true;
     };
@@ -221,6 +229,7 @@ static void RenderFramebufferBlur() {
         return;
     }
     glClear(GL_COLOR_BUFFER_BIT);
+    glDisable(GL_BLEND);
     begin2D(blurW, blurH);
     glBindTexture(GL_TEXTURE_2D, state.scene);
     glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
@@ -228,10 +237,14 @@ static void RenderFramebufferBlur() {
     end2D();
     pglBindFramebuffer(GL_FRAMEBUFFER_MESH, 0);
 
-    if (!renderToTexture(state.ping, state.down, blurW, blurH, true) ||
-        !renderToTexture(state.pong, state.ping, blurW, blurH, false)) {
-        glPopAttrib();
-        return;
+    GLuint source = state.down;
+    for (int pass = 0; pass < 2; ++pass) {
+        if (!renderToTexture(state.ping, source, blurW, blurH, true) ||
+            !renderToTexture(state.pong, state.ping, blurW, blurH, false)) {
+            glPopAttrib();
+            return;
+        }
+        source = state.pong;
     }
 
     glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
@@ -244,17 +257,10 @@ static void RenderFramebufferBlur() {
     glLoadIdentity();
 
     glBindTexture(GL_TEXTURE_2D, state.pong);
-    glColor4f(1.0f, 1.0f, 1.0f, 0.96f);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
     drawTexturedQuad((float)w, (float)h, 0.0f, 0.0f);
-
-    glColor4f(0.025f, 0.035f, 0.035f, 0.08f);
-    glDisable(GL_TEXTURE_2D);
-    glBegin(GL_QUADS);
-    glVertex2f(0.0f, 0.0f);
-    glVertex2f((float)w, 0.0f);
-    glVertex2f((float)w, (float)h);
-    glVertex2f(0.0f, (float)h);
-    glEnd();
 
     glMatrixMode(GL_MODELVIEW);
     glPopMatrix();
@@ -719,6 +725,574 @@ static void DrawCustomResizeHandle(float scale) {
     }
 }
 
+static std::string BetaTitleText(const std::string& text) {
+    std::string out;
+    out.reserve(text.size() + 6);
+    for (size_t i = 0; i < text.size(); ++i) {
+        unsigned char c = (unsigned char)text[i];
+        if (i > 0 && std::isupper(c) && std::islower((unsigned char)text[i - 1]))
+            out.push_back(' ');
+        out.push_back((char)std::toupper(c));
+    }
+    return out;
+}
+
+struct BetaCategory {
+    const char* title;
+    ModuleCategory category;
+    int special; // 0 modules, 1 playerlist, 2 configs
+};
+
+struct BetaGuiState {
+    bool collapsed[6] = { false, false, false, false, false, false };
+    bool positionsInitialized = false;
+    ImVec2 categoryPos[6] = {};
+    std::string openedModule;
+    int openedSpecial = 0;
+    int openedCategory = -1;
+    int specialOpenedFrame = -1;
+    float popupLocalY = 0.0f;
+    ImVec2 popupPos = ImVec2(0.0f, 0.0f);
+    ModuleBase* bindingModule = nullptr;
+};
+
+static BetaGuiState& GetBetaGuiState() {
+    static BetaGuiState state;
+    return state;
+}
+
+static std::vector<std::shared_ptr<ModuleBase>> BetaCollectModules(ModuleCategory category) {
+    std::vector<std::shared_ptr<ModuleBase>> result;
+    for (auto& module : ModuleManager::GetModules()) {
+        if (module && module->GetCategory() == category)
+            result.push_back(module);
+    }
+    std::sort(result.begin(), result.end(), [](const std::shared_ptr<ModuleBase>& a, const std::shared_ptr<ModuleBase>& b) {
+        return a->GetName() < b->GetName();
+    });
+    return result;
+}
+
+static ModuleBase* BetaFindModuleByName(const std::string& name) {
+    for (auto& module : ModuleManager::GetModules()) {
+        if (module && module->GetName() == name)
+            return module.get();
+    }
+    return nullptr;
+}
+
+static ImVec2 BetaTextSize(ImFont* font, float fontSize, const std::string& text) {
+    if (!font || text.empty())
+        return ImVec2(0.0f, 0.0f);
+    return font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, text.c_str());
+}
+
+static ImFont* BetaHeaderFont() {
+    Menu& menu = GetMeshMenu();
+    return menu.betaHeaderFont ? menu.betaHeaderFont : menu.leftTable;
+}
+
+static ImFont* BetaModuleFont() {
+    Menu& menu = GetMeshMenu();
+    return menu.betaModuleFont ? menu.betaModuleFont : menu.generalTable;
+}
+
+static int BetaModuleCountForCategory(ModuleCategory category) {
+    int count = 0;
+    for (auto& module : ModuleManager::GetModules()) {
+        if (module && module->GetCategory() == category)
+            ++count;
+    }
+    return count;
+}
+
+static float BetaPanelHeight(const BetaCategory& category, bool collapsed) {
+    int rowCount = category.special == 0 ? BetaModuleCountForCategory(category.category) : 1;
+    return S(34.0f) + (collapsed ? 0.0f : S(24.0f) * rowCount + S(8.0f)) + S(5.0f);
+}
+
+static void BetaClampCategoryPosition(ImVec2& pos, float width, float height) {
+    ImGuiIO& io = ImGui::GetIO();
+    pos.x = std::clamp(pos.x, S(2.0f), (std::max)(S(2.0f), io.DisplaySize.x - width - S(2.0f)));
+    pos.y = std::clamp(pos.y, S(2.0f), (std::max)(S(2.0f), io.DisplaySize.y - height - S(2.0f)));
+}
+
+static void BetaClearPopup() {
+    BetaGuiState& state = GetBetaGuiState();
+    state.openedModule.clear();
+    state.openedSpecial = 0;
+    state.openedCategory = -1;
+    state.specialOpenedFrame = -1;
+    state.popupLocalY = 0.0f;
+}
+
+static void BetaOpenPopup(int categoryIndex, float localY, const std::string& moduleName, int special) {
+    BetaGuiState& state = GetBetaGuiState();
+    state.openedCategory = categoryIndex;
+    state.popupLocalY = localY;
+    state.openedModule = moduleName;
+    state.openedSpecial = special;
+    if (special != 0)
+        state.specialOpenedFrame = ImGui::GetFrameCount();
+}
+
+static ImVec2 BetaResolvePopupPos(float popupWidth, float popupHeight, float categoryWidth) {
+    BetaGuiState& state = GetBetaGuiState();
+    ImGuiIO& io = ImGui::GetIO();
+    ImVec2 pos = state.popupPos;
+    if (state.openedCategory >= 0 && state.openedCategory < 6) {
+        ImVec2 cat = state.categoryPos[state.openedCategory];
+        pos = ImVec2(cat.x + categoryWidth + S(8.0f), cat.y + state.popupLocalY);
+    }
+    if (pos.x + popupWidth > io.DisplaySize.x - S(8.0f) && state.openedCategory >= 0 && state.openedCategory < 6)
+        pos.x = state.categoryPos[state.openedCategory].x - popupWidth - S(8.0f);
+    pos.x = std::clamp(pos.x, S(8.0f), (std::max)(S(8.0f), io.DisplaySize.x - popupWidth - S(8.0f)));
+    pos.y = std::clamp(pos.y, S(8.0f), (std::max)(S(8.0f), io.DisplaySize.y - popupHeight - S(8.0f)));
+    return pos;
+}
+
+static void BetaDrawPanelChrome(ImDrawList* draw, ImVec2 min, ImVec2 max, float headerH) {
+    if (!draw)
+        return;
+    ImVec2 shadowA(min.x + S(3.0f), min.y + S(3.0f));
+    ImVec2 shadowB(max.x + S(5.0f), max.y + S(5.0f));
+    draw->AddRectFilled(shadowA, shadowB, Col(0, 0, 0, 72));
+    draw->AddRectFilled(ImVec2(min.x + S(1.0f), min.y + S(1.0f)),
+        ImVec2(max.x + S(2.0f), max.y + S(2.0f)), Col(0, 0, 0, 94));
+
+    draw->AddRectFilled(min, max, Col(7, 8, 10, 232));
+    draw->AddRectFilled(min, ImVec2(max.x, min.y + headerH), Col(10, 112, 54, 250));
+    draw->AddRectFilledMultiColor(ImVec2(min.x, min.y + headerH), max,
+        Col(10, 11, 13, 238), Col(8, 9, 11, 238), Col(2, 3, 4, 238), Col(5, 6, 8, 238));
+
+    draw->AddLine(ImVec2(min.x, max.y - S(2.0f)), ImVec2(max.x, max.y - S(2.0f)), Col(8, 92, 45, 245), S(1.0f));
+    draw->AddLine(ImVec2(max.x - S(1.0f), min.y), ImVec2(max.x - S(1.0f), max.y), Col(8, 85, 43, 210), S(1.0f));
+    draw->AddLine(ImVec2(min.x, min.y), ImVec2(max.x, min.y), Col(18, 145, 72, 110), S(1.0f));
+    draw->AddRect(min, max, Col(0, 0, 0, 185), 0.0f, 0, S(1.0f));
+}
+
+static void BetaDrawPopupChrome(ImDrawList* draw, ImVec2 min, ImVec2 max) {
+    if (!draw)
+        return;
+    draw->AddRectFilled(ImVec2(min.x + S(3.0f), min.y + S(3.0f)),
+        ImVec2(max.x + S(5.0f), max.y + S(5.0f)), Col(0, 0, 0, 84));
+    draw->AddRectFilled(min, max, Col(5, 7, 8, 238));
+    draw->AddRect(min, max, Col(0, 0, 0, 210), 0.0f, 0, S(1.0f));
+    draw->AddLine(ImVec2(min.x, max.y - S(2.0f)), ImVec2(max.x, max.y - S(2.0f)), Col(9, 94, 45, 235), S(1.0f));
+    draw->AddLine(ImVec2(max.x - S(1.0f), min.y), ImVec2(max.x - S(1.0f), max.y), Col(9, 94, 45, 185), S(1.0f));
+}
+
+static void BetaInitDefaultPositions(const BetaCategory* categories, int count, float width) {
+    BetaGuiState& state = GetBetaGuiState();
+    if (state.positionsInitialized)
+        return;
+
+    ImGuiIO& io = ImGui::GetIO();
+    const float gap = S(24.0f);
+    const float startX = S(4.0f);
+    const float startY = S(16.0f);
+    const float rowGapY = S(18.0f);
+    float x = startX;
+    float y = startY;
+    float rowMaxH = 0.0f;
+
+    for (int i = 0; i < count; ++i) {
+        float panelH = BetaPanelHeight(categories[i], state.collapsed[i]);
+        if (x + width > io.DisplaySize.x - S(6.0f) && x > startX) {
+            x = startX;
+            y += rowMaxH + rowGapY;
+            rowMaxH = 0.0f;
+        }
+        state.categoryPos[i] = ImVec2(x, y);
+        BetaClampCategoryPosition(state.categoryPos[i], width, panelH);
+        rowMaxH = (std::max)(rowMaxH, panelH);
+        x += width + gap;
+    }
+    state.positionsInitialized = true;
+}
+
+static void BetaApplyStyle() {
+    ImGuiStyle& style = ImGui::GetStyle();
+    style.WindowRounding = 0.0f;
+    style.ChildRounding = 0.0f;
+    style.FrameRounding = 0.0f;
+    style.PopupRounding = 0.0f;
+    style.WindowBorderSize = 0.0f;
+    style.ChildBorderSize = 0.0f;
+    style.FrameBorderSize = 0.0f;
+    style.ItemSpacing = ImVec2(S(6.0f), S(5.0f));
+    style.WindowPadding = ImVec2(S(8.0f), S(8.0f));
+    style.FramePadding = ImVec2(S(6.0f), S(3.0f));
+    style.Colors[ImGuiCol_WindowBg] = ImVec4(0.03f, 0.035f, 0.04f, 0.92f);
+    style.Colors[ImGuiCol_ChildBg] = ImVec4(0.03f, 0.035f, 0.04f, 0.92f);
+    style.Colors[ImGuiCol_FrameBg] = ImVec4(0.09f, 0.11f, 0.12f, 0.95f);
+    style.Colors[ImGuiCol_FrameBgHovered] = ImVec4(0.13f, 0.18f, 0.16f, 0.95f);
+    style.Colors[ImGuiCol_FrameBgActive] = ImVec4(0.12f, 0.32f, 0.21f, 0.95f);
+    style.Colors[ImGuiCol_CheckMark] = ImVec4(0.61f, 0.91f, 0.72f, 1.0f);
+    style.Colors[ImGuiCol_SliderGrab] = ImVec4(0.22f, 0.68f, 0.39f, 1.0f);
+    style.Colors[ImGuiCol_SliderGrabActive] = ImVec4(0.61f, 0.91f, 0.72f, 1.0f);
+    style.Colors[ImGuiCol_Button] = ImVec4(0.08f, 0.40f, 0.20f, 0.95f);
+    style.Colors[ImGuiCol_ButtonHovered] = ImVec4(0.10f, 0.50f, 0.25f, 0.95f);
+    style.Colors[ImGuiCol_ButtonActive] = ImVec4(0.13f, 0.62f, 0.31f, 0.95f);
+    style.Colors[ImGuiCol_Header] = ImVec4(0.09f, 0.44f, 0.22f, 0.95f);
+    style.Colors[ImGuiCol_HeaderHovered] = ImVec4(0.11f, 0.52f, 0.27f, 0.95f);
+    style.Colors[ImGuiCol_HeaderActive] = ImVec4(0.13f, 0.60f, 0.30f, 0.95f);
+}
+
+static void BetaDrawToggleDot(ImDrawList* draw, const ImVec2& center, bool enabled) {
+    ImU32 border = enabled ? Col(65, 220, 112, 230) : Col(34, 136, 83, 230);
+    ImU32 fill = enabled ? Col(24, 110, 55, 170) : Col(12, 18, 18, 210);
+    draw->AddCircleFilled(center, S(9.0f), fill, 28);
+    draw->AddCircle(center, S(9.0f), border, 28, S(1.0f));
+}
+
+static void BetaDrawKeybind(ModuleBase* module) {
+    BetaGuiState& state = GetBetaGuiState();
+    if (!module || !module->IsToggleable())
+        return;
+
+    ImVec2 start = ImGui::GetCursorScreenPos();
+    float width = ImGui::GetContentRegionAvail().x;
+    float height = S(22.0f);
+    std::string id = "##beta_bind_" + module->GetName();
+    ImGui::InvisibleButton(id.c_str(), ImVec2(width, height));
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
+        state.bindingModule = module;
+
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    draw->AddRectFilled(start, ImVec2(start.x + width, start.y + height), Col(21, 135, 63, 215));
+    draw->AddText(BetaModuleFont(), S(18.0f), ImVec2(start.x + S(7.0f), start.y + S(1.0f)),
+        Col(245, 255, 247), "BIND:");
+
+    const char* keyText = state.bindingModule == module ? "..." : KeyName(module->GetKeybind());
+    ImVec2 keySize = BetaTextSize(BetaModuleFont(), S(18.0f), keyText);
+    draw->AddText(BetaModuleFont(), S(18.0f),
+        ImVec2(start.x + width - keySize.x - S(8.0f), start.y + S(1.0f)), Col(245, 255, 247), keyText);
+}
+
+static void BetaDrawNameRow(ModuleBase* module) {
+    if (!module)
+        return;
+    ImVec2 start = ImGui::GetCursorScreenPos();
+    float width = ImGui::GetContentRegionAvail().x;
+    float height = S(22.0f);
+    ImGui::Dummy(ImVec2(width, height));
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    draw->AddRectFilled(start, ImVec2(start.x + width, start.y + height), Col(31, 127, 150, 220));
+    draw->AddText(BetaModuleFont(), S(18.0f), ImVec2(start.x + S(7.0f), start.y + S(1.0f)),
+        Col(245, 255, 247), "NAME:");
+    std::string name = BetaTitleText(module->GetName());
+    ImVec2 nameSize = BetaTextSize(BetaModuleFont(), S(18.0f), name);
+    draw->AddText(BetaModuleFont(), S(18.0f),
+        ImVec2(start.x + width - nameSize.x - S(8.0f), start.y + S(1.0f)), Col(210, 222, 220), name.c_str());
+}
+
+static void BetaDrawModuleSettingsWindow() {
+    BetaGuiState& state = GetBetaGuiState();
+    ModuleBase* module = BetaFindModuleByName(state.openedModule);
+    if (state.openedSpecial != 0)
+        return;
+    if (!module) {
+        BetaClearPopup();
+        return;
+    }
+
+    ImGuiIO& io = ImGui::GetIO();
+    const float categoryWidth = S(218.0f);
+    ImVec2 size(S(340.0f), (std::min)(S(470.0f), io.DisplaySize.y - S(16.0f)));
+    ImVec2 popupPos = BetaResolvePopupPos(size.x, size.y, categoryWidth);
+
+    ImGui::SetNextWindowPos(popupPos, ImGuiCond_Always);
+    ImGui::SetNextWindowSize(size, ImGuiCond_Always);
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+        ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings;
+    ImGui::Begin("###MeshBetaModuleSettings", nullptr, flags);
+    {
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        ImVec2 pos = ImGui::GetWindowPos();
+        ImVec2 win = ImGui::GetWindowSize();
+        BetaDrawPopupChrome(draw, pos, ImVec2(pos.x + win.x, pos.y + win.y));
+
+        if (module->IsToggleable()) {
+            bool enabled = module->IsEnabled();
+            ImVec2 row = ImGui::GetCursorScreenPos();
+            float width = ImGui::GetContentRegionAvail().x;
+            ImGui::InvisibleButton(("##beta_enabled_" + module->GetName()).c_str(), ImVec2(width, S(23.0f)));
+            if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
+                module->Toggle();
+            draw->AddRectFilled(row, ImVec2(row.x + width, row.y + S(23.0f)),
+                module->IsEnabled() ? Col(18, 116, 55, 220) : Col(13, 15, 17, 220));
+            BetaDrawToggleDot(draw, ImVec2(row.x + S(14.0f), row.y + S(11.5f)), module->IsEnabled());
+            draw->AddText(BetaModuleFont(), S(18.0f), ImVec2(row.x + S(34.0f), row.y + S(1.0f)),
+                Col(245, 255, 247), module->IsEnabled() ? "ENABLED" : "DISABLED");
+        }
+
+        BetaDrawNameRow(module);
+        BetaDrawKeybind(module);
+
+        if (module->HasSettings()) {
+            ImGui::Spacing();
+            ImGui::PushFont(BetaModuleFont());
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 0.0f);
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(S(4.0f), S(6.0f)));
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(S(6.0f), S(2.0f)));
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.94f, 0.96f, 0.94f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_TextDisabled, ImVec4(0.48f, 0.52f, 0.50f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.075f, 0.085f, 0.085f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0.090f, 0.120f, 0.105f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0.105f, 0.145f, 0.120f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_CheckMark, ImVec4(0.55f, 1.0f, 0.72f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_SliderGrab, ImVec4(0.10f, 0.72f, 0.32f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_SliderGrabActive, ImVec4(0.32f, 1.0f, 0.55f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.10f, 0.48f, 0.22f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(0.12f, 0.56f, 0.27f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_HeaderActive, ImVec4(0.14f, 0.64f, 0.31f, 1.0f));
+            ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x);
+            module->DrawSettings();
+            ImGui::PopItemWidth();
+            ImGui::PopStyleColor(11);
+            ImGui::PopStyleVar(4);
+            ImGui::PopFont();
+        } else {
+            ImGui::Spacing();
+            ImGui::TextColored(ImColor(120, 130, 126, 255), "No settings");
+        }
+    }
+    ImGui::End();
+}
+
+static void BetaDrawSpecialWindow() {
+    BetaGuiState& state = GetBetaGuiState();
+    if (state.openedSpecial == 0)
+        return;
+
+    ImGuiIO& io = ImGui::GetIO();
+    if (GetAsyncKeyState(VK_ESCAPE) & 1) {
+        BetaClearPopup();
+        return;
+    }
+
+    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(io.DisplaySize, ImGuiCond_Always);
+    ImGuiWindowFlags dimFlags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+        ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar |
+        ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoSavedSettings |
+        ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBackground;
+    ImGui::Begin("###MeshBetaModalDim", nullptr, dimFlags);
+    ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(0.0f, 0.0f), io.DisplaySize, Col(0, 0, 0, 178));
+    ImGui::End();
+
+    ImVec2 size = state.openedSpecial == 2 ? ImVec2(S(690.0f), S(520.0f)) : ImVec2(S(720.0f), S(500.0f));
+    size.x = (std::min)(size.x, io.DisplaySize.x - S(40.0f));
+    size.y = (std::min)(size.y, io.DisplaySize.y - S(40.0f));
+    ImVec2 popupPos(
+        std::floor((io.DisplaySize.x - size.x) * 0.5f),
+        std::floor((io.DisplaySize.y - size.y) * 0.5f));
+
+    ImGui::SetNextWindowPos(popupPos, ImGuiCond_Always);
+    ImGui::SetNextWindowSize(size, ImGuiCond_Always);
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+        ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings;
+    ImGui::Begin("###MeshBetaSpecialPanel", nullptr, flags);
+    bool hovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows);
+    {
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        ImVec2 pos = ImGui::GetWindowPos();
+        ImVec2 win = ImGui::GetWindowSize();
+        BetaDrawPopupChrome(draw, pos, ImVec2(pos.x + win.x, pos.y + win.y));
+        const char* title = state.openedSpecial == 1 ? "PLAYERLIST" : "CONFIGS";
+        draw->AddRectFilled(pos, ImVec2(pos.x + win.x, pos.y + S(38.0f)), Col(10, 112, 54, 250));
+        ImVec2 titleSize = BetaTextSize(BetaHeaderFont(), S(24.0f), title);
+        draw->AddText(BetaHeaderFont(), S(24.0f),
+            ImVec2(pos.x + std::floor((win.x - titleSize.x) * 0.5f), pos.y + std::floor((S(38.0f) - titleSize.y) * 0.5f) - S(1.0f)),
+            Col(245, 255, 247), title);
+        ImGui::SetCursorPos(ImVec2(S(14.0f), S(50.0f)));
+        ImGui::BeginChild("###MeshBetaSpecialBody", ImVec2(win.x - S(28.0f), win.y - S(64.0f)), false);
+        if (state.openedSpecial == 1)
+            DrawPlayerListPanel();
+        else
+            DrawConfigManagerPanel();
+        ImGui::EndChild();
+    }
+    ImGui::End();
+    if (ImGui::GetFrameCount() > state.specialOpenedFrame && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !hovered)
+        BetaClearPopup();
+}
+
+static void BetaDrawCategoryPanel(int index, const BetaCategory& category, ImVec2 pos, float width) {
+    BetaGuiState& state = GetBetaGuiState();
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const float headerH = S(34.0f);
+    const float rowH = S(24.0f);
+    const float bottomH = S(4.0f);
+    std::vector<std::shared_ptr<ModuleBase>> modules;
+    int rowCount = 0;
+    if (category.special == 0) {
+        modules = BetaCollectModules(category.category);
+        rowCount = (int)modules.size();
+    } else {
+        rowCount = 1;
+    }
+
+    ImGui::SetCursorScreenPos(pos);
+    ImGui::InvisibleButton((std::string("##beta_header_") + category.title).c_str(), ImVec2(width, headerH));
+    float panelH = BetaPanelHeight(category, state.collapsed[index]);
+    if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, S(1.0f))) {
+        ImVec2 delta = ImGui::GetIO().MouseDelta;
+        state.categoryPos[index].x += delta.x;
+        state.categoryPos[index].y += delta.y;
+        BetaClampCategoryPosition(state.categoryPos[index], width, panelH);
+        pos = state.categoryPos[index];
+    }
+    if (ImGui::IsItemDeactivatedAfterEdit())
+        Config::SaveClient();
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+        state.collapsed[index] = !state.collapsed[index];
+        panelH = BetaPanelHeight(category, state.collapsed[index]);
+        BetaClampCategoryPosition(state.categoryPos[index], width, panelH);
+        pos = state.categoryPos[index];
+        if (state.openedCategory == index)
+            BetaClearPopup();
+        Config::SaveClient();
+    }
+    ImVec2 panelMax(pos.x + width, pos.y + panelH);
+
+    BetaDrawPanelChrome(draw, pos, panelMax, headerH);
+
+    std::string title = BetaTitleText(category.title);
+    ImVec2 titleSize = BetaTextSize(BetaHeaderFont(), S(23.0f), title);
+    draw->AddText(BetaHeaderFont(), S(23.0f),
+        ImVec2(pos.x + std::floor((width - titleSize.x) * 0.5f),
+            pos.y + std::floor((headerH - titleSize.y) * 0.5f) - S(1.0f)),
+        Col(245, 255, 247), title.c_str());
+
+    if (state.collapsed[index])
+        return;
+
+    float y = pos.y + headerH + S(4.0f);
+    auto drawRow = [&](const std::string& label, bool enabled, bool toggleable, ModuleBase* module, int special) {
+        ImVec2 rowMin(pos.x, y);
+        ImVec2 rowMax(pos.x + width, y + rowH);
+        std::string id = "##beta_row_" + label + "_" + std::to_string(index);
+        ImGui::SetCursorScreenPos(rowMin);
+        ImGui::InvisibleButton(id.c_str(), ImVec2(width, rowH));
+        bool hovered = ImGui::IsItemHovered();
+        bool left = ImGui::IsItemClicked(ImGuiMouseButton_Left);
+        bool right = ImGui::IsItemClicked(ImGuiMouseButton_Right);
+        bool middle = ImGui::IsItemClicked(ImGuiMouseButton_Middle);
+
+        bool open = (special == 0 && module && state.openedModule == module->GetName() && state.openedSpecial == 0) ||
+            (special != 0 && state.openedSpecial == special);
+        if (open)
+            draw->AddRectFilled(rowMin, rowMax, Col(255, 255, 255, 18));
+        else if (hovered)
+            draw->AddRectFilled(rowMin, rowMax, Col(255, 255, 255, 24));
+
+        if (left) {
+            if (special != 0) {
+                BetaOpenPopup(index, rowMin.y - pos.y, "", special);
+                state.popupPos = ImVec2(pos.x + width + S(8.0f), rowMin.y);
+            } else if (module) {
+                if (state.openedModule != module->GetName())
+                    state.openedModule.clear();
+                state.openedSpecial = 0;
+                if (toggleable)
+                    module->Toggle();
+            }
+        }
+        if (right) {
+            std::string nextModule = module ? module->GetName() : "";
+            bool sameModule = special == 0 && state.openedSpecial == 0 && state.openedModule == nextModule && !nextModule.empty();
+            bool sameSpecial = special != 0 && state.openedSpecial == special;
+            if (sameModule || sameSpecial) {
+                BetaClearPopup();
+            } else {
+                BetaOpenPopup(index, rowMin.y - pos.y, nextModule, special);
+            }
+            state.popupPos = ImVec2(pos.x + width + S(8.0f), rowMin.y);
+        }
+        if (middle && module && toggleable) {
+            state.bindingModule = module;
+            BetaOpenPopup(index, rowMin.y - pos.y, module->GetName(), 0);
+            state.popupPos = ImVec2(pos.x + width + S(8.0f), rowMin.y);
+        }
+
+        ImU32 textCol = enabled ? Col(37, 224, 84) : toggleable ? Col(245, 245, 246) : Col(170, 178, 174);
+        if (open)
+            textCol = enabled ? Col(50, 245, 100) : Col(225, 228, 226);
+        if (state.bindingModule == module)
+            textCol = Col(255, 231, 99);
+        std::string display = BetaTitleText(label);
+        ImVec2 textSize = BetaTextSize(BetaModuleFont(), S(18.0f), display);
+        ImVec4 clip(rowMin.x + S(4.0f), rowMin.y, rowMax.x - S(4.0f), rowMax.y);
+        float textX = rowMin.x + std::floor((width - textSize.x) * 0.5f);
+        float textY = rowMin.y + std::floor((rowH - textSize.y) * 0.5f);
+        draw->AddText(BetaModuleFont(), S(18.0f),
+            ImVec2(textX, textY), textCol,
+            display.c_str(), nullptr, 0.0f, &clip);
+        y += rowH;
+    };
+
+    if (category.special == 1) {
+        drawRow("Current Players", false, false, nullptr, 1);
+    } else if (category.special == 2) {
+        drawRow("Configs", false, false, nullptr, 2);
+    } else {
+        for (auto& module : modules)
+            drawRow(module->GetName(), module->IsEnabled(), module->IsToggleable(), module.get(), 0);
+    }
+}
+
+static void RenderBetaClickGui() {
+    BetaGuiState& state = GetBetaGuiState();
+    ImGuiIO& io = ImGui::GetIO();
+    const BetaCategory categories[] = {
+        { "Player", ModuleCategory::UTILITY, 0 },
+        { "Combat", ModuleCategory::COMBAT, 0 },
+        { "Render", ModuleCategory::RENDER, 0 },
+        { "Movement", ModuleCategory::MOVEMENT, 0 },
+        { "Playerlist", ModuleCategory::PLAYERLIST, 1 },
+        { "Settings", ModuleCategory::CONFIG, 2 }
+    };
+
+    if (state.bindingModule) {
+        int key = ReadPressedKey();
+        if (key == VK_ESCAPE || key == VK_BACK || key == VK_DELETE) {
+            state.bindingModule->SetKeybind(0);
+            Config::SaveClient();
+            state.bindingModule = nullptr;
+        } else if (key && key != VK_LBUTTON && key != VK_RBUTTON && key != VK_MBUTTON) {
+            state.bindingModule->SetKeybind(key);
+            Config::SaveClient();
+            state.bindingModule = nullptr;
+        }
+    }
+
+    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(io.DisplaySize, ImGuiCond_Always);
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+        ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar |
+        ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoSavedSettings;
+    ImGui::Begin("###MeshBetaClickGuiRoot", nullptr, flags);
+    {
+        const float width = S(218.0f);
+        BetaInitDefaultPositions(categories, IM_ARRAYSIZE(categories), width);
+
+        if (state.openedSpecial == 0) {
+            for (int i = 0; i < IM_ARRAYSIZE(categories); ++i) {
+                float panelH = BetaPanelHeight(categories[i], state.collapsed[i]);
+                BetaClampCategoryPosition(state.categoryPos[i], width, panelH);
+                BetaDrawCategoryPanel(i, categories[i], state.categoryPos[i], width);
+            }
+        }
+    }
+    ImGui::End();
+
+    BetaDrawModuleSettingsWindow();
+    BetaDrawSpecialWindow();
+}
+
 // ─── Upload logo texture to OpenGL ───────────────────────────────────────────
 void Menu::InitTextures() {
     if (m_texturesInitialized) return;
@@ -762,6 +1336,17 @@ void Menu::LoadFonts()
     leftTable    = io.Fonts->AddFontFromMemoryTTF(&lexend_bold, sizeof lexend_bold, 16.f);
     smallFont    = io.Fonts->AddFontFromMemoryTTF(&lexend_bold, sizeof lexend_bold, 12.f);
     Icons        = io.Fonts->AddFontFromMemoryTTF(&IconFont, sizeof IconFont, 19, nullptr, io.Fonts->GetGlyphRangesCyrillic());
+
+    ImFontConfig betaFontConfig;
+    betaFontConfig.FontDataOwnedByAtlas = false;
+    betaHeaderFont = io.Fonts->AddFontFromMemoryTTF((void*)big_noodle_titling_ttf,
+        big_noodle_titling_ttf_len, 23.f, &betaFontConfig);
+    betaModuleFont = io.Fonts->AddFontFromMemoryTTF((void*)big_noodle_titling_ttf,
+        big_noodle_titling_ttf_len, 18.f, &betaFontConfig);
+    if (!betaHeaderFont)
+        betaHeaderFont = leftTable;
+    if (!betaModuleFont)
+        betaModuleFont = generalTable;
 }
 
 // ─── Animated Tab Button ──────────────────────────────────────────────────────
@@ -1101,7 +1686,9 @@ void Menu::Render()
 
     // Center menu on screen on first use
     ImVec2 center(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f);
-    float visualScale = std::clamp(gui.scale, 0.85f, 1.15f);
+    float visualScale = gui.mode == GuiModule::Mode::BETA
+        ? std::clamp(gui.scale, 0.90f, 1.75f)
+        : std::clamp(gui.scale, 0.85f, 1.25f);
     g_menuScale = visualScale;
     
     // Log display size for debugging
@@ -1116,6 +1703,23 @@ void Menu::Render()
         RenderFramebufferBlur();
     if (gui.dimTint)
         DrawDimTintOverlay();
+
+    static bool baseStyleCaptured = false;
+    static ImGuiStyle baseStyle;
+    ImGuiStyle& style = ImGui::GetStyle();
+    if (!baseStyleCaptured) {
+        baseStyle = style;
+        baseStyleCaptured = true;
+    }
+    style = baseStyle;
+    style.ScaleAllSizes(visualScale);
+
+    if (gui.mode == GuiModule::Mode::BETA) {
+        BetaApplyStyle();
+        RenderBetaClickGui();
+        style = baseStyle;
+        return;
+    }
     
     ImVec2 minSize(S(700.0f), S(520.0f));
     ImVec2 maxSize(S(1100.0f), S(820.0f));
@@ -1137,13 +1741,6 @@ void Menu::Render()
         ImGui::SetNextWindowPos(center, ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
     }
 
-    static bool baseStyleCaptured = false;
-    static ImGuiStyle baseStyle;
-    ImGuiStyle& style = ImGui::GetStyle();
-    if (!baseStyleCaptured) {
-        baseStyle = style;
-        baseStyleCaptured = true;
-    }
     style = baseStyle;
     style.ScaleAllSizes(visualScale);
 
@@ -1214,12 +1811,24 @@ void Menu::Render()
 // ─── Global access for UIRendering ────────────────────────────────────────────
 // ─── Persisted menu placement ────────────────────────────────────────────────
 nlohmann::json Menu::SavePlacement() const {
+    const BetaGuiState& beta = GetBetaGuiState();
+    nlohmann::json betaCategories = nlohmann::json::array();
+    for (int i = 0; i < 6; ++i) {
+        betaCategories.push_back({
+            {"x", beta.categoryPos[i].x},
+            {"y", beta.categoryPos[i].y},
+            {"collapsed", beta.collapsed[i]}
+        });
+    }
+
     return {
         {"x", m_lastWindowPos.x},
         {"y", m_lastWindowPos.y},
         {"width", m_lastWindowSize.x},
         {"height", m_lastWindowSize.y},
-        {"scale", m_lastGuiScale}
+        {"scale", m_lastGuiScale},
+        {"betaPositionsInitialized", beta.positionsInitialized},
+        {"betaCategories", betaCategories}
     };
 }
 
@@ -1230,9 +1839,24 @@ void Menu::LoadPlacement(const nlohmann::json& data) {
     m_lastWindowPos.y = data.value("y", m_lastWindowPos.y);
     m_lastWindowSize.x = data.value("width", m_lastWindowSize.x);
     m_lastWindowSize.y = data.value("height", m_lastWindowSize.y);
-    m_lastGuiScale = std::clamp(data.value("scale", m_lastGuiScale), 0.85f, 1.15f);
+    m_lastGuiScale = std::clamp(data.value("scale", m_lastGuiScale), 0.85f, 1.75f);
     if (m_lastWindowSize.x > 0.0f && m_lastWindowSize.y > 0.0f)
         m_loadedPlacement = true;
+
+    bool betaPositionsInitialized = data.value("betaPositionsInitialized", false);
+    if (betaPositionsInitialized && data.contains("betaCategories") && data["betaCategories"].is_array()) {
+        BetaGuiState& beta = GetBetaGuiState();
+        int count = (std::min)(6, (int)data["betaCategories"].size());
+        for (int i = 0; i < count; ++i) {
+            const auto& item = data["betaCategories"][i];
+            if (!item.is_object())
+                continue;
+            beta.categoryPos[i].x = item.value("x", beta.categoryPos[i].x);
+            beta.categoryPos[i].y = item.value("y", beta.categoryPos[i].y);
+            beta.collapsed[i] = item.value("collapsed", beta.collapsed[i]);
+        }
+        beta.positionsInitialized = count == 6;
+    }
 }
 
 Menu& GetMeshMenu() { return g_menu; }

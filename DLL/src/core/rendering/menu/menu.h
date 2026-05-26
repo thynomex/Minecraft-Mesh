@@ -19,6 +19,8 @@ public:
     ImFont* leftTable = nullptr;
     ImFont* Icons = nullptr;
     ImFont* smallFont = nullptr;
+    ImFont* betaHeaderFont = nullptr;
+    ImFont* betaModuleFont = nullptr;
     
     void LoadFonts();
     void InitTextures();

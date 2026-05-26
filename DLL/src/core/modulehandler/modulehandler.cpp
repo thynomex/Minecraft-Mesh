@@ -9,6 +9,7 @@
 #include "../managers/player_render_cache_manager.h"
 #include "../managers/silent_attack_manager.h"
 #include "../managers/silent_rotation_manager.h"
+#include "../sdk/net/minecraft/client/Minecraft.h"
 #include "../utilities/crash_diagnostics.h"
 #include "../utilities/logger.h"
 #include <exception>
@@ -37,18 +38,19 @@ void ModuleManager::Shutdown() {
 void ModuleManager::Update() {
     CrashDiagnostics::ScopedPhase phase("modules:update");
     bool menuVisible = GetMeshMenu().IsVisible();
-    if (menuVisible) {
+    bool minecraftScreenOpen = Minecraft::HasCurrentScreen();
+    if (menuVisible || minecraftScreenOpen) {
         SilentRotationManager::Disable();
         SilentAttackManager::ClearTarget();
     }
     for (auto& module : s_modules) {
         // Check keybind
-        if (module->IsToggleable() && !menuVisible && module->GetKeybind() != 0 && Keys::IsKeyJustPressed(module->GetKeybind())) {
+        if (module->IsToggleable() && !menuVisible && !minecraftScreenOpen && module->GetKeybind() != 0 && Keys::IsKeyJustPressed(module->GetKeybind())) {
             module->Toggle();
         }
         
         // Update enabled modules
-        if (!menuVisible && module->IsEnabled()) {
+        if (!menuVisible && !minecraftScreenOpen && module->IsEnabled()) {
             CrashDiagnostics::ScopedModule moduleScope(module->GetName().c_str());
             try {
                 module->OnUpdate();
@@ -61,7 +63,7 @@ void ModuleManager::Update() {
             }
         }
     }
-    if (!menuVisible) {
+    if (!menuVisible && !minecraftScreenOpen) {
         SilentRotationManager::ApplyVisualHead();
         SilentAttackManager::Pump();
     }
